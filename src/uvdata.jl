@@ -371,7 +371,7 @@ function _assert_single_source_uvfits(uv, fits)
 end
 
 function _sources_fitsidi(fits)
-    rows = StructArrays.fromtable(unique_hdu(fits, "SOURCE"))
+    rows = StructArray(lazycolumntable(unique_hdu(fits, "SOURCE")))
     dictionary(Int(@oget r.SOURCE_ID r.var"ID_NO.") =>
                (name = Symbol(strip(r.SOURCE)), coords = ICRSCoords(r.RAEPO * u"°", r.DECEPO * u"°"))
                for r in rows)

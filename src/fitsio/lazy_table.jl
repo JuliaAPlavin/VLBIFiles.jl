@@ -1,6 +1,9 @@
 function lazycolumntable(hdu::TableHDU)
     _ensure_hdu_active!(hdu)
-    colnames = columnnames(hdu) |> Tuple
+    allnames = columnnames(hdu)
+    dups = filter(n -> count(==(n), allnames) > 1, unique(allnames))
+    isempty(dups) || @warn "dropping duplicate-named columns" dups
+    colnames = Tuple(filter(∉(dups), allnames))
     ctx = _mmap_table_context(hdu)
 
     cols = if ctx !== nothing
