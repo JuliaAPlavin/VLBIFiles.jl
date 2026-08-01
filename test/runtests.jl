@@ -536,6 +536,7 @@ end
 @testitem "uvtable fitsidi" begin
     using AxisKeys
     cd(dirname(@__FILE__))
+    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
     uv = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
     t = uvtable(uv)
     @test length(t) == 128000               # 1000 records × 32 channels × 4 stokes, all weights > 0
@@ -553,6 +554,7 @@ end
     @test s isa Dictionary{Int}
     @test s[1].name == uv.header.object
     @test s[1].coords isa ICRSCoords
+    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
     uvi = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")   # FITS-IDI, SOURCE HDU id column is `ID_NO.`
     si = VLBIFiles.sources(uvi)
     @test si isa Dictionary{Int} && length(si) ≥ 1
@@ -1276,6 +1278,7 @@ end
 @testitem "uvtable_wide" begin
     using AxisKeys, Unitful, StaticArrays, Dates
     cd(dirname(@__FILE__))
+    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
     for path in ("./data/vis.fits", "./data/BL146_1.fits")     # UVFITS, FITS-IDI
         uv = VLBI.load(VLBI.UVData, path)
         wt = VLBIFiles.uvtable_wide(uv)
@@ -1327,6 +1330,7 @@ end
 @testitem "faithful warnings" begin
     using Logging
     cd(dirname(@__FILE__))
+    isfile("./data/paper_zen.uvfits") || download("https://github.com/RadioAstronomySoftwareGroup/rasg-datasets/raw/v0.0.4/visibility_data/PAPER/zen.2456865.60537.xy.uvcRREAAM.uvfits", "./data/paper_zen.uvfits")
     uv = VLBI.load(VLBI.UVData, "./data/paper_zen.uvfits")
     logger = Test.TestLogger()
     Logging.with_logger(logger) do
@@ -1338,6 +1342,7 @@ end
 
 @testitem "prefetch!" begin
     cd(dirname(@__FILE__))
+    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
     # FITS-IDI: MmapColumn (table) + a mapview-wrapped column (FLUX)
     uvi = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
     coli = VLBIFiles.lazycolumntable(VLBIFiles.FITS(uvi.path)["UV_DATA"])
