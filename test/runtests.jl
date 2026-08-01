@@ -631,6 +631,56 @@ end
     end
 end
 
+@testitem "fitsidi Obit MeerKAT (non-standard axes/antennas)" begin
+    # Obit-written FITS-IDI (MeerKAT L-band polcal) that deviates from AIPS Memo 114 in four ways:
+    #   1. a stray degenerate axis (CTYPE7=' ') beyond the declared MAXIS=6
+    #   2. the BAND axis written under the legacy name 'IF'
+    #   3. NO_CHAN=1 (data averaged to one channel/band) while the FREQUENCY table keeps the
+    #      pre-averaging CH_WIDTH, so total_bw/ch_width=119 disagrees with the data matrix
+    #   4. ARRAY_GEOMETRY.NOSTA=0 for every antenna; the real numbering (1..64) is in ANTENNA.ANTENNA_NO
+    using AxisKeys
+    using VLBIFiles: FITSIO
+    using Dictionaries
+    using StaticArrays
+    using Unitful
+
+    p = joinpath(@__DIR__, "data", "GOALS_GroupS2_Ref59_Cals_Avg.idi")
+    if !isfile(p)
+        @warn "MeerKAT Obit FITS-IDI fixture not found, skipping" p
+    else
+        uv = VLBI.load(VLBI.UVData, p)
+        @test uv.header.stokes == [:XX, :YY, :XY, :YX]     # linear feeds
+
+        # (3) eight bands, each a single averaged channel
+        @test length(uv.freq_windows) == 8
+        @test all(fw -> fw.nchan == 1, uv.freq_windows)
+        @test VLBIFiles.frequencies(uv.freq_windows) ≈ (935.623046875e6 .+ (0:7) .* 99.47656e6) .* u"Hz" rtol=1e-4
+
+        # (4) all 64 antennas recovered, keyed by the true ANTENNA_NO (1..64), names m000..m063
+        arr = only(uv.ant_arrays)
+        @test length(arr.antennas) == 64
+        @test sort(collect(keys(arr.antennas))) == 1:64
+        @test arr.antennas[1].name == :m000
+        @test arr.antennas[64].name == :m063
+
+        # (1)+(2) axis parsing: stray CTYPE7 dropped, legacy IF normalized to BAND
+        fits = FITSIO.FITS(uv)
+        hdu = fits["UV_DATA"]
+        @test VLBIFiles.axis_types(FITSIO.read_header(hdu)) == ["COMPLEX", "STOKES", "FREQ", "IF", "RA", "DEC"]
+        raw = VLBIFiles.lazycolumntable(hdu)
+        @test named_axiskeys(raw.FLUX[1]).STOKES == [:XX, :YY, :XY, :YX]
+        @test haskey(named_axiskeys(raw.FLUX[1]), :BAND)      # normalized from 'IF'
+        @test length(named_axiskeys(raw.FLUX[1]).BAND) == 8
+
+        # full pipeline: wide table -> per-baseline 2x2 coherency, 8 channels
+        wt = VLBIFiles.uvtable_wide(uv)
+        @test size(wt.visibility[1]) == (4, 8)               # (stokes, freq)
+        V = VLBIFiles.coherencymatrices(wt.visibility)
+        @test eltype(V) <: AbstractVector{<:StaticArrays.SMatrix{2,2}}
+        @test length(V[1]) == 8                              # 8 channels of 2x2
+    end
+end
+
 @testitem "mmap column read" begin
     using VLBIFiles: FITSIO, FITSIO.Libcfitsio, MmapColumn, MmapTableContext
     using AxisKeys

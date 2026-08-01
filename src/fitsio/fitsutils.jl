@@ -5,10 +5,13 @@ function name(hdu::FITSIO.HDU)
     return fits_try_read_extname(hdu.fitsfile)
 end
 
-axis_types(fh::FITSHeader) = @p begin
-    pairs(fh)
-    filtermap() do (k, v)
-        occursin(r"^CTYPE\d+$", k) ? v : nothing
+# Only the first MAXIS (bintable/FITS-IDI) or NAXIS (image/uvfits) axes are regular; any stray CTYPE
+# card beyond that count is not an axis. Memo 114 §4.1.1. E.g., Obit writes a degenerate blank CTYPE7 past MAXIS=6.
+function axis_types(fh::FITSHeader)
+    naxis = @oget fh["MAXIS"] fh["NAXIS"]
+    @p pairs(fh) filtermap() do (k, v)
+        m = match(r"^CTYPE(\d+)$", k)
+        !isnothing(m) && parse(Int, m[1]) ≤ naxis ? v : nothing
     end
 end
 
@@ -64,6 +67,10 @@ const val_to_stokes = Dict(
     1 => :I, 2 => :Q, 3 => :U, 4 => :V,
 )
 
+# Obit/AIPS write the FITS-IDI band axis under the legacy name 'IF'; Memo 114 Table 12 calls it 'BAND'.
+# UVFITS keeps 'IF', so normalize only on the FITS-IDI path.
+_idi_axname(k::Symbol) = k === :IF ? :BAND : k
+
 function named_axiskeys_tablecol_fitsidi(fh::FITSHeader)
     base = named_axiskeys_tablecol(fh)
     valmaps = (COMPLEX=(@o [:re, :im, :wt][Int(_)]), STOKES=(@o val_to_stokes[_]))
@@ -72,7 +79,7 @@ function named_axiskeys_tablecol_fitsidi(fh::FITSHeader)
         isnothing(valmap) && return origval
         return valmap.(origval)
     end
-    NamedTuple{keys(base)}(updvals)
+    NamedTuple{map(_idi_axname, keys(base))}(updvals)
 end
 
 function named_axiskeys_tablecol_uvfits(fh::FITSHeader)

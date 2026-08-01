@@ -146,9 +146,25 @@ end
 strfloat_to_float(x::Real) = x
 strfloat_to_float(x::String) = parse(Float64, replace(x, "D" => "E"))
 
-function AntArray(hdu::TableHDU)
-    header = read_header(hdu)
-    antennas = map(row -> row.NOSTA => Antenna(row), hdu |> columntable |> StructArray) |> dictionary
+# Build one antenna array with correctly-numbered antennas. When an ANTENNA HDU is present (FITS-IDI v3),
+# its ANTENNA_NO is the authoritative antenna number — matched to ARRAY_GEOMETRY by name (Memo 114: the
+# names agree), and carrying the feed poltypes/offsets ARRAY_GEOMETRY lacks. The AIPS AN path has no
+# ANTENNA HDU and numbers antennas by its own NOSTA (which must be distinct positive integers, §5).
+function AntArray(geom_hdu::TableHDU, array_ix::Integer, antenna_table)
+    header = read_header(geom_hdu)
+    rows = geom_hdu |> columntable |> StructArray
+    antennas = if isnothing(antenna_table)
+        allunique(rows.NOSTA) && all(>(0), rows.NOSTA) ||
+            error("NOSTA must be distinct positive integers (Memo 114 §5), got $(rows.NOSTA)")
+        dictionary(Int.(rows.NOSTA) .=> map(Antenna, rows))
+    else
+        dictionary(map(rows) do row
+            at = filteronly(r -> r.ARRAY == array_ix && strip(r.ANNAME) == strip(row.ANNAME), antenna_table)
+            ant = @set $(Antenna(row)).poltypes = Symbol.(strip.((at.POLTYA, at.POLTYB)))
+            @reset ant.feed_offsets = deg2rad.((first(at.POLAA), first(at.POLAB)))
+            Int(at.ANTENNA_NO) => ant
+        end)
+    end
     array_xyz = SVector(strfloat_to_float.((
         get(header, "ARRAYX", NaN),
         get(header, "ARRAYY", NaN),
@@ -220,7 +236,9 @@ function read_freqs(uvh, fq_table; crpix)
 	        total_bw = @oget r[S"TOTAL BANDWIDTH"] r[S"TOTAL_BANDWIDTH"]
 	        ch_width = @oget r[S"CH WIDTH"] r[S"CH_WIDTH"]
 	        curfreq = @oget r[S"IF FREQ"] r[S"BANDFREQ"]
-	        nchan = Int(total_bw / abs(ch_width))
+	        # NO_CHAN (= MAXIS[FREQ]) is authoritative for the data matrix (Memo 114 §4.1.1); the FQ table's
+	        # total_bw/ch_width can disagree when data was channel-averaged after the FQ table was written (Obit).
+	        nchan = @something (@oget uvh.fits["NO_CHAN"]) Int(total_bw / abs(ch_width))
 	        FrequencyWindow(;
                 freqid=(@oget fq_row.FREQID 1),
 	            ix,
@@ -431,6 +449,8 @@ function load(::Type{UVData}, path)
             crpix=Float32(freq_crpix),
         )]
     end
+    # POLAA/POLAB in the ANTENNA HDU are E(nband) per FITS-IDI v3; AntArray's `first` picks the band-1 entry.
+    antenna_table = haskey(fits, "ANTENNA") ? (fits["ANTENNA"] |> StructArrays.fromtable) : nothing
     ant_arrays = AntArray[]
     for i in Iterators.countfrom(1)
         hdu = try
@@ -439,33 +459,7 @@ function load(::Type{UVData}, path)
             err isa FITSIO.CFITSIO.CFITSIOError && "illegal HDU number" == err.errmsgshort && break
             rethrow()
         end
-        push!(ant_arrays, AntArray(hdu))
-    end
-
-    # Per FITS-IDI v3 (AIPS Memo 114r), the global ANTENNA HDU carries per-antenna
-    # feed polarization (POLTYA/POLTYB) and feed-offset angles (POLAA/POLAB).
-    # ARRAY_GEOMETRY does not, so we merge here.
-    # POLAA/POLAB are E(nband) per FITS-IDI v3 (per-row vector of length nband);
-    # AIPS-style scalars come through as a plain number. `first` picks the band-1
-    # entry uniformly in either case.
-    if haskey(fits, "ANTENNA")
-        at_rows = fits["ANTENNA"] |> columntable |> StructArray
-        for ai in eachindex(ant_arrays)
-            arr = ant_arrays[ai]
-            for (id, ant) in pairs(arr.antennas)
-                idx = findfirst(r -> r.ARRAY == ai && r.ANTENNA_NO == id, at_rows)
-                idx === nothing && continue
-                r = at_rows[idx]
-                arr.antennas[id] = Antenna(;
-                    name         = ant.name,
-                    xyz          = ant.xyz,
-                    mount_type   = ant.mount_type,
-                    poltypes     = (Symbol(strip(r.POLTYA)), Symbol(strip(r.POLTYB))),
-                    feed_offsets = deg2rad.((Float64(first(r.POLAA)),
-                                              Float64(first(r.POLAB)))),
-                )
-            end
-        end
+        push!(ant_arrays, AntArray(hdu, i, antenna_table))
     end
 
     close(fits)
