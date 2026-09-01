@@ -1466,9 +1466,15 @@ end
     @test w.time[1] isa DateTime
     @test !hasproperty(w, :wind_gust)   # not a Memo 114 column, absent from this file
 
-    # this file's FLAG rows are per-band/per-pol, which the antenna+timerange representation cannot
-    # express — the reader refuses rather than widening them
-    @test_throws "not an all-band/all-pol/all-channel flag" flags(uv)
+    # three of this file's FLAG rows are per-band/per-pol ("BBC Synth Unlocked"), which the
+    # antenna+timerange representation cannot express — they are widened to the whole antenna,
+    # loudly, and the widened rows are otherwise ordinary predicate rows
+    fl = @test_warn "widened" flags(uv)
+    @test length(fl) == 1058
+    @test count(r -> r.reason == "BBC Synth Unlocked", fl) == 3
+    @test fl[199] == (antenna_no = 2, source_rawid = 4,
+        timerange = VLBIFiles.ClosedInterval(DateTime("2007-08-23T12:27:32.471"), DateTime("2007-08-23T12:27:35.453")),
+        reason = "BBC Synth Unlocked")
 end
 
 @testitem "FITS-IDI model tables (BK255AQ)" begin

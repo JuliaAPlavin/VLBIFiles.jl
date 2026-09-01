@@ -292,23 +292,38 @@ end
 The `FLAG` table as a time-range predicate: one row per flag, with `antenna_no`, `source_rawid`
 (0 = all sources), `timerange::ClosedInterval{DateTime}` and `reason`.
 
-Only whole-antenna flags — all bands, all polarizations, all channels — are representable this way,
-which is what correlator on-the-fly monitor flags are; anything narrower is an error rather than a
-silently widened flag.
+The representation is whole-antenna over a time range: all bands, all polarizations, all channels,
+which is what correlator on-the-fly monitor flags are. Rows narrower in *band* or *polarization* —
+the per-BBC synthesizer glitches VLBA monitor tables carry — are **widened** to the whole (antenna,
+timerange) predicate: over-flagging, the conservative direction, since the alternative is either
+per-band flag bookkeeping the consumers do not have or trusting data flagged as bad. The widening is
+reported (count and antenna-seconds) whenever it happens; a file without such rows is silent.
+
+Per-*channel* flags (`CHANS ≠ (0, 0)`) stay a hard error: those are RFI/band-edge excisions whose
+whole point is that the rest of the band is good, and widening them would throw away good data
+wholesale rather than nudge the flagged fraction. Such a file needs per-channel flag application.
 
 `TIMERANG` is stored as Float32 days, so the bounds carry a few ms of quantization — far below the
 integration times they are matched against.
 """
 function flags(uv::UVData)
     tbl, hdr = _idi_table(uv, "FLAG")
+    nwidened, widened_seconds = 0, 0.0
     for (i, r) in enumerate(tbl)
         r.ANTS[1] > 0 && r.ANTS[2] == 0 ||
             error("FLAG row $i has ANTS=$(r.ANTS): only whole-antenna flags are supported")
-        all(==(1), r.BANDS) && all(==(1), r.PFLAGS) && all(==(0), r.CHANS) ||
-            error("FLAG row $i is not an all-band/all-pol/all-channel flag: " *
-                  "BANDS=$(r.BANDS), PFLAGS=$(r.PFLAGS), CHANS=$(r.CHANS). An (antenna, timerange) " *
-                  "predicate cannot express it — such a file needs per-band flag application instead")
+        all(==(0), r.CHANS) ||
+            error("FLAG row $i is a per-channel flag: CHANS=$(r.CHANS) (BANDS=$(r.BANDS), " *
+                  "PFLAGS=$(r.PFLAGS)). An (antenna, timerange) predicate cannot express it, and " *
+                  "widening it to the whole band would discard the good channels it deliberately " *
+                  "leaves in — such a file needs per-channel flag application instead")
+        if !(all(==(1), r.BANDS) && all(==(1), r.PFLAGS))
+            nwidened += 1
+            widened_seconds += (Float64(r.TIMERANG[2]) - Float64(r.TIMERANG[1])) * 86400
+        end
     end
+    nwidened > 0 && @warn("FLAG rows narrower than the whole antenna were widened to it (over-flagging)",
+                          nwidened, ntotal=length(tbl), antenna_seconds=widened_seconds, path=uv.path)
     rdate = _reference_date(hdr)
     StructArray((;
         antenna_no = map(a -> Int(a[1]), tbl.ANTS),
