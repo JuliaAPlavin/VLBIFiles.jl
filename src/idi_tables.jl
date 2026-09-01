@@ -215,9 +215,12 @@ The `*_2` columns exist only when the table declares `NO_POL = 2` — a single-p
 carries the `*_1` ones alone (`hasproperty(mc, :clock_2)` is the test).
 
 The components combine into the polynomial constant term as
-`gdelay_1[1] == gdelay + atmos - clock_1` (exact to double precision): the atmosphere *adds* to,
-the clock *subtracts* from the total delay. `time` is the interval start, as in
-`interferometer_model` — despite this table's header comment claiming interval centres.
+`gdelay_1[1] == gdelay + atmos - clock_1`: the atmosphere *adds* to, the clock *subtracts* from
+the total delay. How exactly that sum closes is the writer's business, not this reader's — modern
+difx2fits closes it to double precision (≲1e-17 s, verified on DiFX 2.9), while the older ones
+leave a systematic residual: ~1e-8 s for a 2011 DiFX trunk, ~2 µs for DiFX 2.0.1 and 2.1.
+`time` is the interval start, as in `interferometer_model` — despite this table's header comment
+claiming interval centres.
 """
 function model_comps(uv::UVData)
     tbl, hdr = _idi_table(uv, "MODEL_COMPS")
