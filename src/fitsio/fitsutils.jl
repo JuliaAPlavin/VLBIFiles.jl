@@ -73,11 +73,15 @@ _idi_axname(k::Symbol) = k === :IF ? :BAND : k
 
 function named_axiskeys_tablecol_fitsidi(fh::FITSHeader)
     base = named_axiskeys_tablecol(fh)
-    valmaps = (COMPLEX=(@o [:re, :im, :wt][Int(_)]), STOKES=(@o val_to_stokes[_]))
-    updvals = map(keys(base), values(base)) do k, origval
-        valmap = @oget valmaps[k]
-        isnothing(valmap) && return origval
-        return valmap.(origval)
+    updvals = map(keys(base), values(base)) do k, vals
+        # COMPLEX is positional: Memo 114 §4.1.1 fixes the ELEMENT ORDER (real, imaginary[, weight]) of
+        # that axis, not how a writer numbers its coordinate. VLBA/DiFX declares it 1-based (CRVAL1=1,
+        # values 1,2,3), JIVE — MkIV/tConvert, SFXC, DZB, i.e. the whole EVN archive — 0-based
+        # (CRVAL1=0, values 0,1,2); AIPS FITLD reads both. The 2-element form (no embedded weight,
+        # e-MERLIN) is the same axis truncated.
+        k == :COMPLEX ? [:re, :im, :wt][eachindex(vals)] :
+        k == :STOKES  ? getindex.(Ref(val_to_stokes), vals) :
+        vals
     end
     NamedTuple{map(_idi_axname, keys(base))}(updvals)
 end

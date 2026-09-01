@@ -266,9 +266,13 @@ function read_freqs(uvh, fq_table; crpix)
 	        nchan = @something (@oget uvh.fits["NO_CHAN"]) Int(abs(total_bw) / abs(ch_width))
 	        # AIPS FQ semantics (TABFQ.FOR read path): the axis descends iff CH WIDTH < 0 or SIDEBAND < 0.
 	        # AIPS writes SIDEBAND = +1 always and keeps the direction in the sign of CH WIDTH, while
-	        # TOTAL BANDWIDTH is meant to be unsigned (some writers emit it negative anyway). FITS-IDI
-	        # FREQUENCY tables keep CH_WIDTH positive and carry the direction in SIDEBAND, so the same
-	        # rule reads them unchanged.
+	        # TOTAL BANDWIDTH is meant to be unsigned (some writers emit it negative anyway). Most FITS-IDI
+	        # FREQUENCY tables keep CH_WIDTH positive and carry the direction in SIDEBAND, but the WSRT/DZB
+	        # (JIVE) files do it the AIPS way — SIDEBAND = +1 on every band and the sideband in the sign of
+	        # CH_WIDTH — so the OR is what resolves them, and the branch is no dead code there. Verified on
+	        # ep075f/ep087a (CH_WIDTH −,+,−,+…) and rp009 (+,−,+,−…): the CH_WIDTH < 0 bands hold the
+	        # baseband cross-spectrum, and conjugating them (`_sideband_imsign`) makes the LSB and USB
+	        # delays of a band pair agree for 93 % / 97 % / 99 % of the well-determined baselines.
 	        sideband = ch_width < 0 || r.SIDEBAND < 0 ? -1 : +1
 	        FrequencyWindow(;
                 freqid=(@oget fq_row.FREQID 1),
@@ -437,8 +441,11 @@ frequencies are read from the file (`PC_FREQ`) instead of being synthesized from
 there it is the values that have to move to stay paired with them.
 
 Unlike PHASE-CAL, this needs no per-writer classification (`_tone_sideband_ops`): every writer that
-labels a band `SIDEBAND = -1` stores its visibilities in the baseband sense — the DiFX 2.1 fixes were
-to difx2fits' PC table alone, and DiFX ≥ 2.2 stops emitting `SIDEBAND = -1` altogether.
+marks a band lower-sideband stores its visibilities in the baseband sense — the DiFX 2.1 fixes were
+to difx2fits' PC table alone, and DiFX ≥ 2.2 stops emitting `SIDEBAND = -1` altogether. The marking
+itself is not always `SIDEBAND = -1`: WSRT/DZB (JIVE) writes `SIDEBAND = +1` on every band and puts
+the sideband in the sign of `CH_WIDTH`, which `read_freqs` resolves the same way (see there for the
+delay statistic that confirms those bands are baseband too).
 """
 _sideband_imsign(freq_windows) =
     flatmap(fw -> fill(fw.sideband < 0 ? Int8(-1) : Int8(1), fw.nchan), freq_windows)
@@ -457,7 +464,8 @@ function _widetable_fitsidi(uv, fits)
     baseline  = map(b -> Baseline_from_fits(b, uv.ant_arrays), meta.BASELINE)
     datetime  = julian_day.(meta.DATE .+ meta.TIME)
     uvw       = _decode_uvw(meta)
-    source_id = Int.(meta.SOURCE)
+    # Memo 114 Table 12 names the column SOURCE_ID (JIVE writes that); difx2fits/AIPS write SOURCE
+    source_id = Int.(@oget meta.SOURCE_ID meta.SOURCE)
     frq = frequencies(uv.freq_windows)                      # authoritative per-channel freq; stokes reused from each cell
     imsign = _sideband_imsign(uv.freq_windows)              # LSB bands: baseband spectrum → conjugate (all +1 if all USB)
     # L1: each cell is a `mapview` transform of the L0 N-D array — no `parent`, the lazy column is `mapview` itself

@@ -2067,6 +2067,88 @@ end
     end
 end
 
+@testitem "FITS-IDI zero-based COMPLEX axis (JIVE)" begin
+    using Unitful, Statistics, AxisKeys
+    using VLBIFiles.FITSIO: FITS, read_header
+
+    # JIVE writes the UV_DATA COMPLEX axis 0-based -- CTYPE1='COMPLEX', MAXIS1=3, CRVAL1=0, CDELT1=1,
+    # CRPIX1=1, i.e. coordinate values 0,1,2 -- where VLBA/DiFX writes CRVAL1=1 (values 1,2,3). Memo 114
+    # fixes the ELEMENT ORDER of that axis (real, imaginary, weight), not its coordinate numbering, so
+    # the components are identified by position; AIPS FITLD reads both spellings the same way. Both
+    # files below are real observations from the EVN archive and cover the two JIVE correlators.
+    root = get(ENV, "VLBIFILES_TEST_JIVE",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/jive")
+    pn, pe = joinpath(root, "n09q2_1_1-shortened.IDI1"), joinpath(root, "ep075f_WSRT.IDI1")
+    if !isfile(pn) || !isfile(pe)
+        @info "Skipping JIVE zero-based COMPLEX axis test, files not found in: $root"
+    else
+        # ── SFXC (EVN, 43 GHz, 8 bands x 16 channels, LL only): the plain reading test ────────────
+        uv = VLBI.load(VLBI.UVData, pn)
+        @test uv.header.stokes == [:LL]
+        @test map(fw -> fw.sideband, uv.freq_windows) == fill(Int8(1), 8)
+        wt = VLBIFiles.uvtable_wide(uv)
+        @test length(wt) == 1062
+        vis = [wt.visibility[i][1, k] for i in eachindex(wt), k in 1:8*16]
+        @test count(!iszero, vis) / length(vis) > 0.9
+        @test 0 < median(abs.(vis)) < Inf
+        FITS(pn) do f
+            fh = read_header(f["UV_DATA"])
+            @test (fh["MAXIS1"], fh["CRVAL1"], fh["CDELT1"], fh["CRPIX1"]) == (3, 0.0, 1.0, 1.0)  # the trigger
+            fq = f["FREQUENCY"]
+            bandfreq, ch_width = vec(read(fq, "BANDFREQ")), vec(read(fq, "CH_WIDTH"))
+            frq = [fh["REF_FREQ"] + bandfreq[b] + (k - 1) * ch_width[b] for b in 1:8 for k in 1:16]
+            # band frequencies are carried as Float32 (~4 kHz at 43 GHz), hence a tolerance in channels
+            @test maximum(abs, ustrip.(u"Hz", axiskeys(wt.visibility[1], :freq)) .- frq) < 0.01 * ch_width[1]
+        end
+
+        # ── WSRT/DZB (EVN, 4.9 GHz, 8 bands x 64 channels, 4 stokes) ─────────────────────────────
+        uv = VLBI.load(VLBI.UVData, pe)
+        # DZB carries the sideband in the sign of CH_WIDTH and writes SIDEBAND = +1 throughout, so it is
+        # the OR-rule of `read_freqs` that resolves the alternating pairs
+        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
+        wt = VLBIFiles.uvtable_wide(uv)
+        @test length(wt) == 3150
+        nb, nch = length(uv.freq_windows), uv.freq_windows[1].nchan
+        frq = ustrip.(u"Hz", axiskeys(wt.visibility[1], :freq))
+        # the two bands of a pair share their BANDFREQ and run in opposite directions about that LO
+        @test all(b -> frq[(b-1)*nch + 1] == frq[b*nch + 1], 1:2:nb)
+        @test all(b -> issorted(frq[(b-1)*nch+1 : b*nch], rev=(uv.freq_windows[b].sideband < 0)), 1:nb)
+
+        # End-to-end conjugation check, the statistic of the DZB verdict: a station delay is one
+        # physical quantity, so the per-band delay of an LSB band must agree in sign with that of its
+        # USB partner. Computed from what VLBIFiles returns -- its channel frequencies (which descend
+        # within an LSB band) and its `_sideband_imsign` conjugation. Without the conjugation every LSB
+        # delay comes out negated, i.e. the agreement below becomes its own complement (7 %).
+        sb = map(fw -> fw.sideband, uv.freq_windows)
+        tl, tu, cohs = Float64[], Float64[], Float64[]
+        for bl in unique(wt.baseline)
+            bl.antennas[1] == bl.antennas[2] && continue
+            ix = findall(==(bl), wt.baseline)
+            length(ix) < 20 && continue
+            τ, coh = map(1:nb) do b
+                ks = (b - 1) * nch + 1 : b * nch
+                acc, den = zero(ComplexF64), 0.0
+                for i in ix, s in 1:2, k in ks[begin:end-1]   # the two parallel-hand stokes
+                    (wt.weight[i][s, k] > 0 && wt.weight[i][s, k + 1] > 0) || continue
+                    p = conj(wt.visibility[i][s, k]) * wt.visibility[i][s, k + 1]
+                    acc += p; den += abs(p)
+                end
+                (angle(acc) / (2π * (frq[ks[2]] - frq[ks[1]])) * 1e9, abs(acc) / den)
+            end |> x -> (first.(x), last.(x))
+            for b in 1:2:nb
+                lo, hi = sb[b] < 0 ? (b, b + 1) : (b + 1, b)
+                push!(tl, τ[lo]); push!(tu, τ[hi]); push!(cohs, min(coh[lo], coh[hi]))
+            end
+        end
+        # only pairs whose USB delay is coherent and well away from zero, where the sign is meaningful
+        strong = findall(i -> cohs[i] > 0.5 && abs(tu[i]) > 1, eachindex(tu))
+        @test length(strong) ≥ 200
+        @test mean(i -> sign(tl[i]) == sign(tu[i]), strong) > 0.9          # 93.2 % of 251 pairs
+        @test median(abs(tl[i] - tu[i]) for i in strong) < 1.5             # 0.63 ns, against 5.45 ns...
+        @test median(abs(tu[i]) for i in strong) > 2                       # ...for |τ_L + τ_U|, on a 3.1 ns delay
+    end
+end
+
 @testitem "_" begin
     import Aqua
     Aqua.test_all(VLBIFiles; ambiguities=false, piracies=false)
