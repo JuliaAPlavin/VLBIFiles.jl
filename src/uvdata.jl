@@ -247,14 +247,20 @@ function read_freqs(uvh, fq_table; crpix)
 	        curfreq = @oget r[S"IF FREQ"] r[S"BANDFREQ"]
 	        # NO_CHAN (= MAXIS[FREQ]) is authoritative for the data matrix (Memo 114 §4.1.1); the FQ table's
 	        # total_bw/ch_width can disagree when data was channel-averaged after the FQ table was written (Obit).
-	        nchan = @something (@oget uvh.fits["NO_CHAN"]) Int(total_bw / abs(ch_width))
+	        nchan = @something (@oget uvh.fits["NO_CHAN"]) Int(abs(total_bw) / abs(ch_width))
+	        # AIPS FQ semantics (TABFQ.FOR read path): the axis descends iff CH WIDTH < 0 or SIDEBAND < 0.
+	        # AIPS writes SIDEBAND = +1 always and keeps the direction in the sign of CH WIDTH, while
+	        # TOTAL BANDWIDTH is meant to be unsigned (some writers emit it negative anyway). FITS-IDI
+	        # FREQUENCY tables keep CH_WIDTH positive and carry the direction in SIDEBAND, so the same
+	        # rule reads them unchanged.
+	        sideband = ch_width < 0 || r.SIDEBAND < 0 ? -1 : +1
 	        FrequencyWindow(;
                 freqid=(@oget fq_row.FREQID 1),
 	            ix,
 	            freq=ref_freq + curfreq * u"Hz",
-	            width=total_bw * u"Hz",
+	            width=abs(total_bw) * u"Hz",
 	            nchan,
-	            sideband=r.SIDEBAND,
+	            sideband,
 	            crpix,
 	        )
 	    end

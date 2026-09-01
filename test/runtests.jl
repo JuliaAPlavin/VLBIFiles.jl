@@ -1830,6 +1830,75 @@ end
     end
 end
 
+@testitem "UVFITS FQ sign conventions (real files)" begin
+    using Unitful
+
+    # AIPS TABFQ: an IF descends iff CH WIDTH < 0 or SIDEBAND < 0 -- AIPS itself always writes
+    # SIDEBAND = +1 and keeps the direction in the sign of CH WIDTH. These real files cover the
+    # combinations; they are too large to commit, so each is only checked when present.
+    root = get(ENV, "VLBIFILES_TEST_FQSIGN",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/misc")
+    function withfile(f, rel)
+        p = joinpath(root, rel)
+        if isfile(p)
+            f(p)
+        else
+            @info "Skipping FQ sign convention test, file not found: $p"
+        end
+    end
+
+    # GMRT GVFITS, lower sideband: CH WIDTH = -125000, TOTAL BANDWIDTH = +1.6e7, SIDEBAND = +1.
+    # Reference axis from AIPS TABFQ (casacore and pyuvdata agree): step -125000 Hz.
+    withfile("gmrt/05BBA01_VENUS22.LTA_LL.1FITS.fits") do p
+        fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
+        @test fw.sideband == -1
+        @test fw.nchan == 128
+        @test fw.width == 1.6f7u"Hz"
+        frq = VLBIFiles.frequencies(fw)
+        @test frq[1] == 243937500u"Hz"
+        @test frq[end] == 228062500u"Hz"
+        @test issorted(frq, rev=true)
+    end
+
+    # ...and its ascending twin from the same observation: unchanged by the sign rule.
+    withfile("gmrt/05BBA01_VENUS22.LTB_LL.1FITS.fits") do p
+        fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
+        @test fw.sideband == 1
+        @test fw.nchan == 128
+        frq = VLBIFiles.frequencies(fw)
+        @test frq[1] == 244062500u"Hz"
+        @test frq[end] == 259937500u"Hz"
+        @test issorted(frq)
+    end
+
+    # SMA MIR: CH WIDTH < 0 and TOTAL BANDWIDTH < 0 and SIDEBAND = -1. The negative total bandwidth
+    # used to give a negative nchan and throw from `frequencies`.
+    withfile("mm/sma_masses/Per35.SWARM.1.3mm.s1.lsb.1.151006.uvfits") do p
+        fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
+        @test fw.sideband == -1
+        @test fw.nchan == 1024
+        @test fw.width == 1.664f9u"Hz"
+        frq = VLBIFiles.frequencies(fw)
+        @test issorted(frq, rev=true)
+        @test frq[1] - frq[end] ≈ fw.width * (fw.nchan - 1) / fw.nchan
+    end
+    withfile("mm/sma_masses/SVS13C.sub.SWARM.lsb.s3.170127.uvfits") do p
+        fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
+        @test fw.sideband == -1
+        @test fw.nchan == 16384
+        @test issorted(VLBIFiles.frequencies(fw), rev=true)
+    end
+
+    # CARMA via casacore: CH WIDTH < 0, SIDEBAND = -1, TOTAL BANDWIDTH > 0. Already read as descending
+    # before the fix -- the rule is OR, not XOR, so it must stay descending.
+    withfile("mm/casatestdata/mirsplit.UVFITS") do p
+        fws = VLBI.load(VLBI.UVData, p).freq_windows
+        @test length(fws) == 16
+        @test all(fw -> fw.sideband == -1 && fw.nchan == 39, fws)
+        @test all(fw -> issorted(VLBIFiles.frequencies(fw), rev=true), fws)
+    end
+end
+
 @testitem "_" begin
     import Aqua
     Aqua.test_all(VLBIFiles; ambiguities=false, piracies=false)
