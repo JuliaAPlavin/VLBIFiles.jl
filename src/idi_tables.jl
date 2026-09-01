@@ -216,9 +216,9 @@ carries the `*_1` ones alone (`hasproperty(mc, :clock_2)` is the test).
 
 The components combine into the polynomial constant term as
 `gdelay_1[1] == gdelay + atmos - clock_1`: the atmosphere *adds* to, the clock *subtracts* from
-the total delay. How exactly that sum closes is the writer's business, not this reader's — modern
-difx2fits closes it to double precision (≲1e-17 s, verified on DiFX 2.9), while the older ones
-leave a systematic residual: ~1e-8 s for a 2011 DiFX trunk, ~2 µs for DiFX 2.0.1 and 2.1.
+the total delay. How exactly that sum closes is the writer's business, not this reader's, and it
+varies by writer: exact for some (≲1e-17 s, verified on DiFX 2.9), a systematic ~1–2 µs off for the
+DiFX 2.0.1/2.1 era, and not even approximate (~8 ms) for VLBA hardware-correlator files.
 `time` is the interval start, as in `interferometer_model` — despite this table's header comment
 claiming interval centres.
 """
