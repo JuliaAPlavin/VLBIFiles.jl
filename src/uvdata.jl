@@ -390,12 +390,18 @@ _layout(uv)               = (length(uv.header.stokes),                        # 
                              uniqueonly(fw.nchan for fw in uv.freq_windows),   # nchan_per_IF
                              length(uv.freq_windows))                          # n_IF
 
-# FITS-IDI UVW are light-travel seconds (TUNIT may be absent in older files); refuse any other unit.
+# FITS-IDI UVW are light-travel seconds; refuse any other unit. The unit is what the card says, not
+# how it is spelled: every real-observation file writes 'SECONDS', but Obit's ASDM→FITS-IDI converter
+# writes it lowercase, so the comparison is case-insensitive. TUNIT may be absent (older files) or
+# all-blank (Obit again) — a blank card states no unit, exactly like an absent one, and both are
+# tolerated as seconds.
 function _assert_uvw_seconds(fh, ks)
-    units = Dict(strip(fh["TTYPE$i"]) => (@oget fh["TUNIT$i"]) for i in 1:fh["TFIELDS"])
+    accepted = ("SECONDS", "S", "SEC")
+    units = Dict(strip(fh["TTYPE$i"]) => strip(@oget fh["TUNIT$i"] "") for i in 1:fh["TFIELDS"])
     for k in ks
         u = units[string(k)]
-        isnothing(u) || strip(u) ∈ ("SECONDS", "s", "sec") || error("FITS-IDI UVW column $k has TUNIT=$u, expected seconds")
+        isempty(u) || uppercase(u) ∈ accepted ||
+            error("FITS-IDI UVW column $k has TUNIT=$u, expected $(join(accepted, ", ")) in any case, or no unit at all")
     end
 end
 

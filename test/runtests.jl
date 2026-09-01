@@ -1451,6 +1451,42 @@ end
         ["COMPLEX", "STOKES", "FREQ"], p)
 end
 
+@testitem "UVW TUNIT (unit)" begin
+    using VLBIFiles.FITSIO: FITSHeader
+
+    # one UVW column with the given TUNIT card; `nothing` writes no card at all
+    hdr(unit) = FITSHeader(["TFIELDS", "TTYPE1", (unit === nothing ? () : ("TUNIT1",))...],
+                           Any[1, "UU", (unit === nothing ? () : (unit,))...],
+                           fill("", unit === nothing ? 2 : 3))
+    ok(unit) = VLBIFiles._assert_uvw_seconds(hdr(unit), (:UU,)) === nothing
+
+    # 'SECONDS' is what every real-observation file writes, and the case it is written in is not a
+    # unit: Obit's ASDM→FITS-IDI converter writes 'seconds' for the very same light-travel seconds
+    @test ok("SECONDS")
+    @test ok("seconds")
+    @test ok("Seconds")
+    @test ok("SEC") && ok("sec") && ok("s") && ok("S")
+    @test ok("SECONDS ") && ok("  seconds")     # TUNIT is a padded FITS string
+    # an all-blank card carries no unit, exactly like the absent card older files have
+    @test ok("        ")
+    @test ok("")
+    @test ok(nothing)
+
+    # a genuinely different unit is still a hard error: UVW are decoded as seconds downstream
+    @test_throws "TUNIT=METERS" VLBIFiles._assert_uvw_seconds(hdr("METERS"), (:UU,))
+    @test_throws "SECONDS, S, SEC" VLBIFiles._assert_uvw_seconds(hdr("METERS"), (:UU,))
+    @test_throws "TUNIT=M" VLBIFiles._assert_uvw_seconds(hdr("M"), (:UU,))
+    @test_throws "TUNIT=lambda" VLBIFiles._assert_uvw_seconds(hdr("lambda"), (:UU,))
+
+    # every UVW column is checked, not just the first
+    h3 = FITSHeader(["TFIELDS", "TTYPE1", "TUNIT1", "TTYPE2", "TUNIT2", "TTYPE3", "TUNIT3"],
+                    Any[3, "UU", "seconds", "VV", "SECONDS", "WW", "        "], fill("", 7))
+    @test VLBIFiles._assert_uvw_seconds(h3, (:UU, :VV, :WW)) === nothing
+    h3m = FITSHeader(["TFIELDS", "TTYPE1", "TUNIT1", "TTYPE2", "TUNIT2", "TTYPE3", "TUNIT3"],
+                     Any[3, "UU", "seconds", "VV", "METERS", "WW", "seconds"], fill("", 7))
+    @test_throws "column VV has TUNIT=METERS" VLBIFiles._assert_uvw_seconds(h3m, (:UU, :VV, :WW))
+end
+
 @testitem "parse_fits_date" begin
     using Dates
     @test VLBIFiles.parse_fits_date("2026-01-09") == Date(2026, 1, 9)
