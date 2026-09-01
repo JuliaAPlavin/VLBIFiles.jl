@@ -38,6 +38,41 @@ _smatrices(::Type{T}, col, ::Val{N}, ::Val{M}) where {T,N,M} = map(x -> SMatrix{
 _check_length(col, n, what) = isempty(col) || length(first(col)) == n ||
     error("$what has $(length(first(col))) values per row, expected $n")
 
+"""
+    _npol(tbl, hdr, what, cols_2) -> 1 or 2
+
+How many polarizations the numbered columns of an auxiliary table carry, from its `NO_POL` keyword.
+A single-polarization observation writes the `*_1` columns alone, so the readers below return the
+`*_2` half of their output only when this is 2 — see each of their docstrings.
+
+`NO_POL` is authoritative and mandatory: it is present in every auxiliary table surveyed (371 of
+them) and always 1 or 2, while column PRESENCE decides nothing — Obit declares the `*_2` columns of
+a single-polarization table with a zero repeat count (`TFORM = '0E'`), a column that exists and holds
+no values. `cols_2` names the `*_2` columns that reader reads, and the two must agree: `NO_POL = 2`
+with one of them absent or zero-repeat is a file that cannot be read as it declares itself, and
+`NO_POL = 1` with a populated one is the same contradiction the other way round (never observed).
+An empty table shows nothing either way, and then the keyword alone stands.
+"""
+function _npol(tbl, hdr, what, cols_2)
+    haskey(hdr, "NO_POL") ||
+        error("$what has no NO_POL keyword: how many polarizations its numbered columns carry cannot be resolved")
+    npol = Int(hdr["NO_POL"])
+    npol ∈ (1, 2) || error("$what declares NO_POL=$npol, expected 1 or 2")
+    for c in cols_2
+        # `nothing` where the width is unknowable (no column, or no rows to read one from)
+        width = hasproperty(tbl, c) && !isempty(tbl) ? length(first(getproperty(tbl, c))) : nothing
+        if npol == 2
+            hasproperty(tbl, c) && width != 0 ||
+                error("$what declares NO_POL=2 but its $c column is " *
+                      (hasproperty(tbl, c) ? "zero-repeat (no values per row)" : "absent"))
+        else
+            isnothing(width) || width == 0 ||
+                error("$what declares NO_POL=1 but carries a populated $c column ($width values per row)")
+        end
+    end
+    npol
+end
+
 
 """
     band_frequencies(uv::UVData) -> SVector of frequencies, one per band
@@ -83,14 +118,23 @@ Columns:
   (low-frequency for an upper-sideband band, high-frequency for a lower-sideband one), not its centre.
 - `prate_1/2`: its time derivative, `[coefficient, band]`, in `Hz/sᵏ`.
 
+The `*_2` columns exist only when the table declares `NO_POL = 2`; a single-polarization file has no
+second polarization to report, and the returned table then carries the `*_1` columns alone
+(`hasproperty(imod, :gdelay_2)` is the test).
+
 Polynomial coefficients are dimensionless numbers (their units differ per coefficient), all other
 columns carry units.
 """
 function interferometer_model(uv::UVData)
     tbl, hdr = _idi_table(uv, "INTERFEROMETER_MODEL")
     npoly, nband = hdr["NPOLY"], hdr["NO_BAND"]
+    npol = _npol(tbl, hdr, "INTERFEROMETER_MODEL", (:GDELAY_2, :GRATE_2, :PDELAY_2, :PRATE_2))
     _check_length(tbl.GDELAY_1, npoly, "INTERFEROMETER_MODEL GDELAY_1")
     _check_length(tbl.PDELAY_1, npoly * nband, "INTERFEROMETER_MODEL PDELAY_1")
+    if npol == 2
+        _check_length(tbl.GDELAY_2, npoly, "INTERFEROMETER_MODEL GDELAY_2")
+        _check_length(tbl.PDELAY_2, npoly * nband, "INTERFEROMETER_MODEL PDELAY_2")
+    end
     poly(col) = _svectors(Float64, col, npoly)
     # PDELAY/PRATE are NPOLY*NO_BAND doubles laid out band-major, i.e. exactly a column-major
     # (coefficient, band) matrix
@@ -100,10 +144,10 @@ function interferometer_model(uv::UVData)
         interval = _idi_seconds(tbl.TIME_INTERVAL),
         source_rawid = Int.(tbl.SOURCE_ID),
         antenna_no = Int.(tbl.ANTENNA_NO),
-        gdelay_1 = poly(tbl.GDELAY_1), gdelay_2 = poly(tbl.GDELAY_2),
-        grate_1 = poly(tbl.GRATE_1), grate_2 = poly(tbl.GRATE_2),
-        pdelay_1 = polyband(tbl.PDELAY_1), pdelay_2 = polyband(tbl.PDELAY_2),
-        prate_1 = polyband(tbl.PRATE_1), prate_2 = polyband(tbl.PRATE_2),
+        gdelay_1 = poly(tbl.GDELAY_1), (npol == 2 ? (; gdelay_2 = poly(tbl.GDELAY_2)) : (;))...,
+        grate_1 = poly(tbl.GRATE_1), (npol == 2 ? (; grate_2 = poly(tbl.GRATE_2)) : (;))...,
+        pdelay_1 = polyband(tbl.PDELAY_1), (npol == 2 ? (; pdelay_2 = polyband(tbl.PDELAY_2)) : (;))...,
+        prate_1 = polyband(tbl.PRATE_1), (npol == 2 ? (; prate_2 = polyband(tbl.PRATE_2)) : (;))...,
     ))
 end
 
@@ -116,6 +160,8 @@ one row per (interval, antenna), to be joined with `interferometer_model(uv)` on
 
 Columns: `time`, `source_rawid`, `antenna_no`, `atmos`/`datmos` (troposphere), `gdelay`/`grate`
 (geometry), `clock_1/2`/`dclock_1/2` (per-polarization clock). Rates are in s/s, i.e. dimensionless.
+The `*_2` columns exist only when the table declares `NO_POL = 2` — a single-polarization file
+carries the `*_1` ones alone (`hasproperty(mc, :clock_2)` is the test).
 
 The components combine into the polynomial constant term as
 `gdelay_1[1] == gdelay + atmos - clock_1` (exact to double precision): the atmosphere *adds* to,
@@ -124,6 +170,7 @@ the clock *subtracts* from the total delay. `time` is the interval start, as in
 """
 function model_comps(uv::UVData)
     tbl, hdr = _idi_table(uv, "MODEL_COMPS")
+    npol = _npol(tbl, hdr, "MODEL_COMPS", (:CLOCK_2, :DCLOCK_2))
     StructArray((;
         time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
         source_rawid = Int.(tbl.SOURCE_ID),
@@ -131,7 +178,7 @@ function model_comps(uv::UVData)
         atmos = tbl.ATMOS .* u"s", datmos = tbl.DATMOS,
         gdelay = tbl.GDELAY .* u"s", grate = tbl.GRATE,
         clock_1 = tbl.CLOCK_1 .* u"s", dclock_1 = tbl.DCLOCK_1,
-        clock_2 = tbl.CLOCK_2 .* u"s", dclock_2 = tbl.DCLOCK_2,
+        (npol == 2 ? (; clock_2 = tbl.CLOCK_2 .* u"s", dclock_2 = tbl.DCLOCK_2) : (;))...,
     ))
 end
 
@@ -173,6 +220,11 @@ Columns:
 - `pcal_1/2`: complex tone values per polarization, same shape.
 - `cable_cal`: cable-length correction, or `missing`.
 
+The `*_2` columns exist only when the table declares `NO_POL = 2`; a single-polarization file has no
+second polarization to report, and the returned table then carries `freq_1`/`pcal_1` alone
+(`hasproperty(pc, :freq_2)` is the test). That is a whole-file property, unlike `cable_cal`, whose
+absence is per row and therefore `missing`.
+
 `CABLE_CAL` is really sampled once per scan: difx2fits replicates it over the records of a scan and
 writes NaN into the last one. That NaN is an artefact rather than a measurement, so it is dropped
 here (`missing`) — the tone values of such rows are perfectly good and are kept. Its sign is such
@@ -191,17 +243,20 @@ guess. All-upper-sideband files are untouched and skip the classification entire
 function phase_cal(uv::UVData)
     tbl, hdr = _idi_table(uv, "PHASE-CAL")
     ntone, nband = hdr["NO_TONES"], hdr["NO_BAND"]
+    npol = _npol(tbl, hdr, "PHASE-CAL", (:PC_FREQ_2, :PC_REAL_2, :PC_IMAG_2))
     _check_length(tbl.PC_FREQ_1, ntone * nband, "PHASE-CAL PC_FREQ_1")
+    npol == 2 && _check_length(tbl.PC_FREQ_2, ntone * nband, "PHASE-CAL PC_FREQ_2")
     # the tone arrays are NO_TONES*NO_BAND values laid out band-major, i.e. a column-major
     # (tone, band) matrix
     tones(::Type{T}, col) where {T} = _smatrices(T, col, ntone, nband)
-    freq_1, freq_2 = tones(Float64, tbl.PC_FREQ_1), tones(Float64, tbl.PC_FREQ_2)
+    freq_1 = tones(Float64, tbl.PC_FREQ_1)
+    freq_2 = npol == 2 ? tones(Float64, tbl.PC_FREQ_2) : nothing
     lsb = _lsb_bands(uv, nband)
     # the writer version only ever classifies a lower-sideband band, so an all-USB file never even
     # opens the primary header for it
     corrvers = lsb === nothing ? nothing : _corrvers(uv)
     ops_1 = _tone_sideband_ops(lsb, freq_1, corrvers, "PC_FREQ_1")
-    ops_2 = _tone_sideband_ops(lsb, freq_2, corrvers, "PC_FREQ_2")
+    ops_2 = npol == 2 ? _tone_sideband_ops(lsb, freq_2, corrvers, "PC_FREQ_2") : nothing
     tonevals(re, ims, ops) = map(m -> _tones_to_sky(m, ops), tones(ComplexF32, map((r, i) -> complex.(r, i), re, ims)))
     StructArray((;
         time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
@@ -209,9 +264,9 @@ function phase_cal(uv::UVData)
         source_rawid = Int.(tbl.SOURCE_ID),
         antenna_no = Int.(tbl.ANTENNA_NO),
         freq_1 = map(m -> _tonefreqs_to_sky(m, ops_1), freq_1) .* u"Hz",
-        freq_2 = map(m -> _tonefreqs_to_sky(m, ops_2), freq_2) .* u"Hz",
+        (npol == 2 ? (; freq_2 = map(m -> _tonefreqs_to_sky(m, ops_2), freq_2) .* u"Hz") : (;))...,
         pcal_1 = tonevals(tbl.PC_REAL_1, tbl.PC_IMAG_1, ops_1),
-        pcal_2 = tonevals(tbl.PC_REAL_2, tbl.PC_IMAG_2, ops_2),
+        (npol == 2 ? (; pcal_2 = tonevals(tbl.PC_REAL_2, tbl.PC_IMAG_2, ops_2)) : (;))...,
         cable_cal = map(c -> isnan(c) ? missing : c * u"s", tbl.CABLE_CAL),
     ))
 end
@@ -276,7 +331,8 @@ Two more cases are hard errors:
 
 The two polarizations are classified separately: `PC_FREQ_1` and `PC_FREQ_2` are separate columns and
 nothing forces them to agree, though they are identical value for value on every file at hand
-(BL178AC, BL286BC, BK255AQ, BL146_1).
+(BL178AC, BL286BC, BK255AQ, BL146_1). A single-polarization table (`NO_POL = 1`) has no `PC_FREQ_2`
+column at all, and then only the first polarization is classified.
 """
 function _tone_sideband_ops(lsb, freqs, corrvers, what)
     lsb === nothing && return nothing
@@ -427,7 +483,9 @@ _tonefreqs_to_sky(m::SMatrix{NT,NB}, ops::AbstractVector{Symbol}) where {NT,NB} 
     system_temperature(uv::UVData) -> StructArray
 
 System temperatures from `SYSTEM_TEMPERATURE`: one row per (record, antenna), with `tsys_1/2` a
-vector of one value per band, per polarization.
+vector of one value per band, per polarization. `tsys_2` exists only when the table declares
+`NO_POL = 2` — a single-polarization file returns `tsys_1` alone (`hasproperty(ts, :tsys_2)` is
+the test).
 
 Values are returned as recorded, sentinels included: VLBA files carry both a literal 999.0 K
 bad-value marker and genuine 1e5 K readings from dead receivers. Deciding what to trust is the
@@ -438,14 +496,16 @@ consumer's call.
 function system_temperature(uv::UVData)
     tbl, hdr = _idi_table(uv, "SYSTEM_TEMPERATURE")
     nband = hdr["NO_BAND"]
+    npol = _npol(tbl, hdr, "SYSTEM_TEMPERATURE", (:TSYS_2,))
     _check_length(tbl.TSYS_1, nband, "SYSTEM_TEMPERATURE TSYS_1")
+    npol == 2 && _check_length(tbl.TSYS_2, nband, "SYSTEM_TEMPERATURE TSYS_2")
     StructArray((;
         time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
         interval = _idi_seconds(tbl.TIME_INTERVAL),
         source_rawid = Int.(tbl.SOURCE_ID),
         antenna_no = Int.(tbl.ANTENNA_NO),
         tsys_1 = _svectors(Float32, tbl.TSYS_1, nband) .* u"K",
-        tsys_2 = _svectors(Float32, tbl.TSYS_2, nband) .* u"K",
+        (npol == 2 ? (; tsys_2 = _svectors(Float32, tbl.TSYS_2, nband) .* u"K") : (;))...,
     ))
 end
 
@@ -457,7 +517,8 @@ Antenna gain curves from `GAIN_CURVE`: one row per antenna.
 Columns: `antenna_no`, `dpfu_1/2` (sensitivity, one per band, per polarization),
 `gain_1/2` (`[coefficient, band]` polynomial coefficients of the relative gain), `nterm_1/2`
 (number of coefficients actually used, per band) and `x_typ_1/2`, `y_typ_1/2` (what the polynomial
-is a function of, per band).
+is a function of, per band). The `*_2` columns exist only when the table declares `NO_POL = 2` — a
+single-polarization file returns the `*_1` ones alone (`hasproperty(gc, :dpfu_2)` is the test).
 
 Only polynomial curves (`TYPE = 2`) are supported; tabulated ones live in `X_VAL`/`Y_VAL`, which
 this reader does not expose.
@@ -465,18 +526,23 @@ this reader does not expose.
 function gain_curve(uv::UVData)
     tbl, hdr = _idi_table(uv, "GAIN_CURVE")
     nband, ntab = hdr["NO_BAND"], hdr["NO_TABS"]
+    npol = _npol(tbl, hdr, "GAIN_CURVE", (:TYPE_2, :NTERM_2, :X_TYP_2, :Y_TYP_2, :GAIN_2, :SENS_2))
     _check_length(tbl.GAIN_1, ntab * nband, "GAIN_CURVE GAIN_1")
-    all(t -> all(==(2), t), tbl.TYPE_1) && all(t -> all(==(2), t), tbl.TYPE_2) ||
+    npol == 2 && _check_length(tbl.GAIN_2, ntab * nband, "GAIN_CURVE GAIN_2")
+    all(t -> all(==(2), t), tbl.TYPE_1) && (npol == 1 || all(t -> all(==(2), t), tbl.TYPE_2)) ||
         error("GAIN_CURVE has entries with TYPE ≠ 2; only polynomial gain curves are supported")
     StructArray((;
         antenna_no = Int.(tbl.ANTENNA_NO),
-        nterm_1 = _svectors(Int, tbl.NTERM_1, nband), nterm_2 = _svectors(Int, tbl.NTERM_2, nband),
-        x_typ_1 = _svectors(Int, tbl.X_TYP_1, nband), x_typ_2 = _svectors(Int, tbl.X_TYP_2, nband),
-        y_typ_1 = _svectors(Int, tbl.Y_TYP_1, nband), y_typ_2 = _svectors(Int, tbl.Y_TYP_2, nband),
+        nterm_1 = _svectors(Int, tbl.NTERM_1, nband),
+        (npol == 2 ? (; nterm_2 = _svectors(Int, tbl.NTERM_2, nband)) : (;))...,
+        x_typ_1 = _svectors(Int, tbl.X_TYP_1, nband),
+        (npol == 2 ? (; x_typ_2 = _svectors(Int, tbl.X_TYP_2, nband)) : (;))...,
+        y_typ_1 = _svectors(Int, tbl.Y_TYP_1, nband),
+        (npol == 2 ? (; y_typ_2 = _svectors(Int, tbl.Y_TYP_2, nband)) : (;))...,
         gain_1 = _smatrices(Float32, tbl.GAIN_1, ntab, nband),
-        gain_2 = _smatrices(Float32, tbl.GAIN_2, ntab, nband),
+        (npol == 2 ? (; gain_2 = _smatrices(Float32, tbl.GAIN_2, ntab, nband)) : (;))...,
         dpfu_1 = _svectors(Float32, tbl.SENS_1, nband) .* u"K/Jy",
-        dpfu_2 = _svectors(Float32, tbl.SENS_2, nband) .* u"K/Jy",
+        (npol == 2 ? (; dpfu_2 = _svectors(Float32, tbl.SENS_2, nband) .* u"K/Jy") : (;))...,
     ))
 end
 

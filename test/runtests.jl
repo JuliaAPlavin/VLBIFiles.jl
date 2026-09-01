@@ -1716,6 +1716,145 @@ end
     end
 end
 
+@testitem "NO_POL (unit)" begin
+    using VLBIFiles.FITSIO: FITSHeader
+    using VLBIFiles.StructArrays: StructArray
+
+    hdr(npol) = FITSHeader(["NO_BAND", (npol === nothing ? () : ("NO_POL",))...],
+                           Any[2, (npol === nothing ? () : (npol,))...],
+                           fill("", npol === nothing ? 1 : 2))
+    # a SYSTEM_TEMPERATURE-shaped table: one row per polarization column, `nothing` for a column the
+    # file does not have at all, `Float32[]` for the zero-repeat (TFORM '0E') one Obit declares
+    tbl(t1, t2) = StructArray((; TSYS_1 = [t1], (t2 === nothing ? (;) : (; TSYS_2 = [t2]))...))
+    npol(t, h) = VLBIFiles._npol(t, h, "SYSTEM_TEMPERATURE", (:TSYS_2,))
+    band = Float32[1, 2]
+
+    # NO_POL is authoritative, and the two shapes it admits are the two shapes files come in
+    @test npol(tbl(band, nothing), hdr(1)) == 1
+    @test npol(tbl(band, band), hdr(2)) == 2
+    # a zero-repeat *_2 column carries no values: that is a single-pol table declaring the column,
+    # exactly what Obit's ASDM→FITS-IDI converter writes, and NO_POL=1 is consistent with it
+    @test npol(tbl(band, Float32[]), hdr(1)) == 1
+
+    # ...but column presence alone decides nothing, so every disagreement with NO_POL is an error
+    @test_throws "NO_POL=2" npol(tbl(band, nothing), hdr(2))          # nothing to read from
+    @test_throws "NO_POL=2" npol(tbl(band, Float32[]), hdr(2))        # ...nor from a zero-repeat column
+    @test_throws "NO_POL=1" npol(tbl(band, band), hdr(1))             # a populated column it disowns
+
+    # the keyword itself must be there and must name a polarization count
+    @test_throws "no NO_POL" npol(tbl(band, nothing), hdr(nothing))
+    @test_throws "NO_POL=0" npol(tbl(band, nothing), hdr(0))
+    @test_throws "NO_POL=4" npol(tbl(band, band), hdr(4))
+
+    # an empty table shows nothing about its columns' width, and then the keyword alone stands
+    empt(t2) = StructArray((; TSYS_1 = Vector{Float32}[], (t2 ? (; TSYS_2 = Vector{Float32}[]) : (;))...))
+    @test npol(empt(false), hdr(1)) == 1
+    @test npol(empt(true), hdr(1)) == 1
+    @test npol(empt(true), hdr(2)) == 2
+    @test_throws "NO_POL=2" npol(empt(false), hdr(2))
+end
+
+@testitem "FITS-IDI single-polarization aux tables (NO_POL=1)" begin
+    using Dates, Unitful, UnitfulAstro, StaticArrays
+    using VLBIFiles.FITSIO: FITS
+
+    # the two-polarization control: every *_2 column is there, as it always was
+    cd(dirname(@__FILE__))
+    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
+    uv2 = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
+    @test hasproperty(interferometer_model(uv2), :gdelay_2) && hasproperty(interferometer_model(uv2), :prate_2)
+    @test hasproperty(model_comps(uv2), :clock_2)
+    @test hasproperty(phase_cal(uv2), :freq_2) && hasproperty(phase_cal(uv2), :pcal_2)
+    @test hasproperty(system_temperature(uv2), :tsys_2)
+    @test hasproperty(gain_curve(uv2), :dpfu_2)
+
+    # Single-polarization files declare NO_POL=1 in every auxiliary table and write the *_1 columns
+    # alone — there is no *_2 column to read. Three real ones, covering all five per-polarization
+    # readers: two single-pol difx2fits products (model tables) and one VLBA hardware-correlator VSOP
+    # file (the instrumental ones).
+    root = get(ENV, "VLBIFILES_TEST_SINGLEPOL",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging")
+    pl, pk, pv = joinpath(root, "astrogeo", "leotest+1.5us.fits"), joinpath(root, "misc", "K08161.0.FITS"),
+                 joinpath(root, "vsop", "v050c.fits.1-8")
+    if !isfile(pl) || !isfile(pk) || !isfile(pv)
+        @info "Skipping single-polarization aux-table test, files not found in: $root"
+    else
+        # ── leotest+1.5us (DiFX, 16 bands, RR only): the model tables ────────────────────────────
+        uv = VLBI.load(VLBI.UVData, pl)
+        @test uv.header.stokes == [:RR]
+        imod = interferometer_model(uv)
+        @test length(imod) == 12
+        @test propertynames(imod) == (:time, :interval, :source_rawid, :antenna_no,
+            :gdelay_1, :grate_1, :pdelay_1, :prate_1)
+        @test !hasproperty(imod, :gdelay_2) && !hasproperty(imod, :prate_2)
+        @test imod.time[1] == DateTime("2011-05-10T13:04:00")
+        @test imod.interval[1] ≈ 120u"s"  rtol=1e-6
+        @test eltype(imod.gdelay_1) == SVector{6,Float64} && eltype(imod.pdelay_1) == SMatrix{6,16,Float64,96}
+        @test imod.gdelay_1[1][1] == -0.013831706927609379
+        # the phase-delay polynomial is still the group-delay one scaled by the band frequency
+        ν = ustrip.(u"Hz", band_frequencies(uv))
+        @test all(r -> all(b -> r.pdelay_1[:, b] ≈ r.gdelay_1 .* ν[b], eachindex(ν)), imod)
+
+        mc = model_comps(uv)
+        @test length(mc) == 12
+        @test propertynames(mc) == (:time, :source_rawid, :antenna_no, :atmos, :datmos,
+            :gdelay, :grate, :clock_1, :dclock_1)
+        @test !hasproperty(mc, :clock_2)
+        @test mc.atmos[1] ≈ 1.1563606613748126e-8u"s" && mc.gdelay[1] ≈ -0.013830658377615993u"s"
+        @test mc.clock_1[1] ≈ 1.05e-6u"s"
+
+        # a table with no rows at all is still single-polarization, and says so the same way
+        ts = system_temperature(uv)
+        @test isempty(ts) && !hasproperty(ts, :tsys_2)
+
+        # ── K08161.0 (DiFX, 16 bands, RR only) ───────────────────────────────────────────────────
+        uvk = VLBI.load(VLBI.UVData, pk)
+        @test length(interferometer_model(uvk)) == 4 && !hasproperty(interferometer_model(uvk), :gdelay_2)
+        mck = model_comps(uvk)
+        @test length(mck) == 4 && !hasproperty(mck, :clock_2)
+        @test mck.time[1] == DateTime("2008-06-09T07:00:00")
+        @test mck.atmos[1] ≈ 1.2618856429456137e-8u"s" && mck.clock_1[1] ≈ 2.6321200000001123e-5u"s"
+        gck = gain_curve(uvk)
+        @test isempty(gck) && !hasproperty(gck, :dpfu_2)
+
+        # ── v050c (VSOP, VLBA hardware correlator, 2 bands, LL only): the instrumental tables ────
+        uvv = VLBI.load(VLBI.UVData, pv)
+        @test uvv.header.stokes == [:LL]
+        pc = phase_cal(uvv)
+        @test length(pc) == 2
+        @test propertynames(pc) == (:time, :interval, :source_rawid, :antenna_no, :freq_1, :pcal_1, :cable_cal)
+        @test !hasproperty(pc, :freq_2) && !hasproperty(pc, :pcal_2)
+        @test pc.time[1] == DateTime("1999-04-01T20:01:19.766")
+        @test pc.antenna_no == [1, 3]
+        @test eltype(pc.pcal_1) == SMatrix{3,2,ComplexF32,6}
+        # 3 tones per band; band 1 is not even monotonic in tone frequency, which is harmless here —
+        # both bands are upper sideband, so no band is classified or transformed at all
+        @test all(fw -> fw.sideband == 1, uvv.freq_windows)
+        @test VLBIFiles._lsb_bands(uvv, 2) === nothing
+        @test pc.freq_1[1] ≈ [4.801 4.817; 4.813 4.829; 4.802 4.818]u"GHz"
+        @test pc.cable_cal[1] ≈ 7.42640869140625e-10u"s"
+        FITS(pv) do f
+            hdu = f["PHASE-CAL"]
+            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+            @test all((1, 2)) do k
+                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 3, 2) &&
+                    pc.pcal_1[k] == complex.(reshape(re[:, k], 3, 2), reshape(im[:, k], 3, 2))
+            end
+        end
+
+        tsv = system_temperature(uvv)
+        @test length(tsv) == 6 && !hasproperty(tsv, :tsys_2)
+        @test propertynames(tsv) == (:time, :interval, :source_rawid, :antenna_no, :tsys_1)
+        @test tsv.tsys_1[1] ≈ [56.566113, 58.806274]u"K"  rtol=1e-6
+
+        gcv = gain_curve(uvv)
+        @test length(gcv) == 4 && !hasproperty(gcv, :dpfu_2) && !hasproperty(gcv, :nterm_2)
+        @test gcv.antenna_no == [1, 2, 3, 6]   # BR, HN, NL and SC: the stations with a curve
+        @test gcv.dpfu_1[1] ≈ fill(0.128, 2)u"K/Jy"  rtol=1e-6
+        @test gcv.nterm_1[1] == fill(1, 2) && gcv.gain_1[1][:, 1] == [1, 0, 0, 0, 0, 0]
+    end
+end
+
 @testitem "CORRVERS parsing (unit)" begin
     v = VLBIFiles._difx_version
     # the five real files this reader is checked against
