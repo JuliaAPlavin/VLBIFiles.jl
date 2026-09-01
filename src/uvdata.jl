@@ -416,8 +416,12 @@ ranges) need no companion change.
 
 The channel ORDER is left as the file has it — only the axis values descend within an LSB band.
 PHASE-CAL is treated the other way round (`_tones_to_sky` reverses its tone axis) because its
-frequencies are read from the file (`PC_FREQ`, in ascending sky order) instead of being synthesized
-from `freq_windows`, so there it is the values that have to move to stay paired with them.
+frequencies are read from the file (`PC_FREQ`) instead of being synthesized from `freq_windows`, so
+there it is the values that have to move to stay paired with them.
+
+Unlike PHASE-CAL, this needs no per-writer classification (`_tone_sideband_ops`): every writer that
+labels a band `SIDEBAND = -1` stores its visibilities in the baseband sense — the DiFX 2.1 fixes were
+to difx2fits' PC table alone, and DiFX ≥ 2.2 stops emitting `SIDEBAND = -1` altogether.
 """
 function _sideband_imsign(freq_windows)
     any(fw -> fw.sideband < 0, freq_windows) || return nothing

@@ -1461,6 +1461,7 @@ end
 
 @testitem "FITS-IDI auxiliary tables" begin
     using Dates, Unitful, UnitfulAstro, UnitfulAngles, StaticArrays
+    using VLBIFiles.FITSIO: FITS
     cd(dirname(@__FILE__))
     isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
     uv = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
@@ -1502,6 +1503,18 @@ end
     @test pc.freq_1[1] ≈ [8.406 8.414 8.422 8.430; 8.412 8.420 8.428 8.436]u"GHz"   # [tone, band]
     @test pc.cable_cal[1] ≈ 2.0622005462646485e-11u"s"  rtol=1e-6
     @test eltype(pc.pcal_1) == SMatrix{2,4,ComplexF32,8}
+    # all-USB hardware-correlator file (no CORRVERS card: its version is FXCORVER = 4.22): the tones
+    # take the fast path — no sideband classification at all, every value verbatim from disk
+    @test VLBIFiles._corrvers(uv) === nothing
+    @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, nothing, "PC_FREQ_1") === nothing
+    FITS("./data/BL146_1.fits") do f
+        hdu = f["PHASE-CAL"]
+        fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+        @test all((1, 2, 100, 241)) do k
+            ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 4) &&
+                pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4))
+        end
+    end
 
     ts = system_temperature(uv)
     @test length(ts) == 398
@@ -1594,6 +1607,7 @@ end
 
 @testitem "FITS-IDI instrumental tables (BK255AQ)" begin
     using Dates, Unitful, UnitfulAstro, Statistics, StaticArrays
+    using VLBIFiles.FITSIO: FITS
 
     p = get(ENV, "VLBIFILES_TEST_BK255AQ",
         "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.idifits")
@@ -1611,6 +1625,19 @@ end
         @test pc.freq_1[1] ≈ [15129 15257 15385 15513; 15224 15352 15480 15608]u"MHz"
         @test pc.freq_1[1][:, 1] .+ (0:3)' .* 128u"MHz" ≈ pc.freq_1[1]
         @test pc.pcal_1[1][1, 1] === -0.0025232236f0 - 0.00016750582f0im
+        # DiFX 2.9 relabels every band upper-sideband (DiFX ≥ 2.2 never writes SIDEBAND = -1), so the
+        # tones take the fast path: no classification, values and frequencies verbatim from disk
+        @test all(fw -> fw.sideband == 1, uv.freq_windows)
+        @test VLBIFiles._corrvers(uv) == "DIFX-2.9.0" && VLBIFiles._difx_version("DIFX-2.9.0") ≥ v"2.1"
+        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, "DIFX-2.9.0", "PC_FREQ_1") === nothing
+        FITS(p) do f
+            hdu = f["PHASE-CAL"]
+            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+            @test all((1, 2, 5000, length(pc))) do k
+                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 4) &&
+                    pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4))
+            end
+        end
         # CABLE_CAL is sampled once per scan; difx2fits NaNs the last record of each scan
         @test pc.cable_cal[1] ≈ 1.3554585e-9u"s"  rtol=1e-6
         @test count(ismissing, pc.cable_cal) == 3298
@@ -1762,27 +1789,110 @@ end
     @test all(≈(30e-9; rtol=1e-5), if_delays(visu, axiskeys(visu, :freq), nchan, 2))
 end
 
-@testitem "PHASE-CAL lower-sideband tone convention (unit)" begin
+@testitem "CORRVERS parsing (unit)" begin
+    v = VLBIFiles._difx_version
+    # the four real files this reader is checked against
+    @test v("DIFX-2.0.1") == v"2.0.1"        # BL178AC
+    @test v("DiFX-1.5.4") == v"1.5.4"        # V389B — difx2fits of that era spelled it this way
+    @test v("DIFX-2.8.1") == v"2.8.1"        # BL286BC
+    @test v("DIFX-2.9.0") == v"2.9.0"        # BK255AQ
+    # spelling variants of the same thing
+    @test v("difx-2.5.2") == v("DIFX_2.5.2") == v("DIFX 2.5.2") == v("2.5.2") == v("v2.5.2") == v"2.5.2"
+    @test v("  DIFX-2.6  ") == v"2.6"
+    # strings that name no release: a hard error where it matters, never a guess
+    @test v("DIFX-trunk") === nothing
+    @test v("DIFX-DEVEL") === nothing
+    @test v("unknown") === nothing
+    @test v("DIFX-2.5.2-rc1") === nothing
+    @test v(nothing) === nothing             # no CORRVERS card at all (hardware correlators)
+    # the gate itself: the DiFX 2.1 release fixed both PHASE-CAL bugs
+    @test v("DIFX-2.0.1") < v"2.1" && v("DiFX-1.5.4") < v"2.1"
+    @test v("DIFX-2.1") ≥ v"2.1" && v("DIFX-2.8.1") ≥ v"2.1"
+end
+
+@testitem "PHASE-CAL sideband classification (unit)" begin
     using StaticArrays
 
-    # [tone, band] phasors of a 2-band file, band 2 lower-sideband: the LSB column is conjugated AND
-    # reversed in tone order (the tones arrive in ascending BASEBAND = descending sky order, while
-    # PC_FREQ is written in ascending sky order). The tone-pair delay is therefore untouched and the
-    # band-centre phase is negated.
+    # PC_FREQ rows of a 2-band file: band 1 is USB and always ascends, band 2 is the one under test.
+    # SMatrix is column-major, i.e. [tone, band].
+    row(a, b) = SMatrix{2,2,Float64}(1.0e9, 1.1e9, a, b)
+    ops(lsb, rows, corrvers) = VLBIFiles._tone_sideband_ops(lsb, rows, corrvers, "PC_FREQ_1")
+    asc, desc = [row(2.0e9, 2.1e9)], [row(2.1e9, 2.0e9)]
+
+    # all-USB files: the fast path, whatever the writer
+    @test ops(nothing, asc, "DIFX-2.0.1") === nothing
+    @test ops(nothing, asc, nothing) === nothing
+    @test ops([false, false], asc, nothing) == [:none, :none]     # no LSB band ⇒ no version needed
+    @test ops([false, true], SMatrix{2,2,Float64}[], nothing) === nothing   # no rows to classify
+
+    # descending PC_FREQ: the classic (AIPS PCCOR) convention — values conjugated, and freq reversed
+    # along with them. Independent of the writer version, which such files need not carry.
+    @test ops([false, true], desc, nothing) == [:none, :both]
+    @test ops([false, true], desc, "DIFX-2.0.1") == [:none, :both]
+    @test ops([false, true], desc, "DIFX-2.8.1") == [:none, :both]
+
+    # ascending PC_FREQ: the difx2fits classes, separated by the DiFX 2.1 fixes and nothing else
+    @test ops([false, true], asc, "DIFX-2.0.1") == [:none, :values]   # the tone-order + sign bugs
+    @test ops([false, true], asc, "DiFX-1.5.4") == [:none, :values]
+    @test ops([false, true], asc, "DIFX-2.1") == [:none, :none]       # fixed: the table is clean
+    @test ops([false, true], asc, "DIFX-2.1.1") == [:none, :none]
+    @test ops([false, true], asc, "DIFX-2.8.1") == [:none, :none]
+
+    # ...and an ascending band whose writer is unknown is a hard error, not a coin flip
+    @test_throws "does not identify its correlator version" ops([false, true], asc, nothing)
+    @test_throws "no CORRVERS HISTORY card" ops([false, true], asc, nothing)
+    @test_throws "CORRVERS = DIFX-trunk names no release" ops([false, true], asc, "DIFX-trunk")
+
+    # a band that is neither strictly ascending nor strictly descending belongs to no class
+    @test_throws "cannot be resolved" ops([false, true], [row(2.0e9, 2.0e9)], "DIFX-2.0.1")
+    @test_throws "cannot be resolved" ops([false, true],
+        [SMatrix{3,2,Float64}(1e9, 1.1e9, 1.2e9, 2.0e9, 2.2e9, 2.1e9)], "DIFX-2.0.1")
+    # ...nor does one whose order flips from row to row
+    @test_throws "not consistently monotonic" ops([false, true], [asc[1], desc[1]], "DIFX-2.0.1")
+
+    # NaN-padded tone axis: an error exactly when the band gets reversed, since the padding sits at
+    # the start of the axis and reversing would pair the tones with the wrong frequencies
+    nanasc = [SMatrix{2,2,Float64}(1.0e9, 1.1e9, NaN, 2.1e9)]
+    nandesc = [SMatrix{3,2,Float64}(1e9, 1.1e9, 1.2e9, NaN, 2.1e9, 2.0e9)]
+    @test_throws "NaN-padded" ops([false, true], nanasc, "DIFX-2.0.1")
+    @test_throws "NaN-padded" ops([false, true], nandesc, nothing)
+    @test ops([false, true], nanasc, "DIFX-2.8.1") == [:none, :none]   # nothing moves, nothing to check
+end
+
+@testitem "PHASE-CAL sideband transforms (unit)" begin
+    using StaticArrays
+
+    # [tone, band] phasors of a 2-band file, band 2 lower-sideband: whichever class it belongs to, the
+    # values end up conjugated AND reversed in tone order. The tone-pair delay is therefore untouched
+    # and the band-centre phase is negated.
     m = SMatrix{2,2,ComplexF32}(cis(0.3f0), cis(1.1f0), cis(-0.4f0), cis(0.9f0))
     @test VLBIFiles._tones_to_sky(m, nothing) === m
-    @test VLBIFiles._tones_to_sky(m, [false, false]) === m
-    f = VLBIFiles._tones_to_sky(m, [false, true])
+    @test VLBIFiles._tones_to_sky(m, [:none, :none]) === m
+    f = VLBIFiles._tones_to_sky(m, [:none, :values])
+    @test VLBIFiles._tones_to_sky(m, [:none, :both]) === f    # both classes move the values alike
     @test f[:, 1] == m[:, 1]                                  # USB band untouched
     @test f[:, 2] == conj.(reverse(m[:, 2]))                  # LSB band conjugated and reversed
     pairdelay(x) = rem(angle(x[2]) - angle(x[1]), 2π, RoundNearest)
     midphase(x) = rem(angle(x[1]) + pairdelay(x) / 2, 2π, RoundNearest)
     @test pairdelay(f[:, 2]) ≈ pairdelay(m[:, 2])  rtol=1e-6  # the tone-pair delay is unchanged...
     @test midphase(f[:, 2]) ≈ -midphase(m[:, 2])   rtol=1e-6  # ...and the band-centre phase negated
+
+    # PC_FREQ moves only for the classic (`:both`) class, which writes the band descending
+    fr = SMatrix{2,2,Float64}(1.0e9, 1.1e9, 2.1e9, 2.0e9)
+    @test VLBIFiles._tonefreqs_to_sky(fr, nothing) === fr
+    @test VLBIFiles._tonefreqs_to_sky(fr, [:none, :values]) === fr       # already ascending there
+    fs = VLBIFiles._tonefreqs_to_sky(fr, [:none, :both])
+    @test fs[:, 1] == fr[:, 1] && fs[:, 2] == reverse(fr[:, 2]) && issorted(fs[:, 2])
+
+    # the returned-table invariant of the classic class: `freq[:, b]` ascends and `pcal[t, b]` is
+    # still the (conjugated) phasor of `freq[t, b]` it was paired with on disk
+    vs = VLBIFiles._tones_to_sky(m, [:none, :both])
+    @test all(t -> fs[t, 2] == fr[3 - t, 2] && vs[t, 2] == conj(m[3 - t, 2]), 1:2)
 end
 
 @testitem "FITS-IDI lower-sideband acceptance (BL178AC)" begin
     using Dates, Unitful, Statistics, AxisKeys
+    using VLBIFiles.FITSIO: FITS
 
     p = get(ENV, "VLBIFILES_TEST_BL178AC",
         "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/tracks/BL178AC/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.idifits")
@@ -1821,12 +1931,83 @@ end
         # to its whole comb, so the per-IF tone phases of one station correlate POSITIVELY across
         # sidebands (they correlated −0.97 before `_tones_to_sky`)
         pc = phase_cal(uv)
+        # DIFX-2.0.1: ascending PC_FREQ, but values conjugated and in reversed tone order (the two
+        # difx2fits bugs DiFX 2.1 fixed) — the `:values` class, which leaves PC_FREQ alone
+        @test VLBIFiles._corrvers(uv) == "DIFX-2.0.1"
+        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 8), pc.freq_1, "DIFX-2.0.1", "PC_FREQ_1") ==
+              [:values, :none, :values, :none, :values, :none, :values, :none]
+        @test all(m -> issorted(m[:, 1]) && issorted(m[:, 2]), pc.freq_1)   # ascending in every band
+        @test pc.freq_1 == pc.freq_2
+        FITS(p) do f
+            hdu = f["PHASE-CAL"]
+            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+            @test all((1, 2, 9000, length(pc))) do k
+                raw = complex.(reshape(re[:, k], 2, 8), reshape(im[:, k], 2, 8))
+                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 8) &&            # PC_FREQ verbatim
+                    pc.pcal_1[k][:, 2:2:8] == raw[:, 2:2:8] &&                        # USB bands verbatim
+                    pc.pcal_1[k][:, 1:2:7] == conj.(raw[[2, 1], 1:2:7])               # LSB conj + reversed
+            end
+        end
         ks = findall(==(1), pc.antenna_no)
         wrapπ(x) = rem(x, 2π, RoundNearest)
         φ = [(z1 = pc.pcal_1[k][1, b]; z2 = pc.pcal_1[k][2, b];
               wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)) for k in ks, b in 1:8]
         δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:8])
         @test all(b -> cor(δ[:, b], δ[:, b + 1]) > 0.9, 1:2:7)     # LSB vs USB of the same BBC pair
+    end
+end
+
+@testitem "PHASE-CAL all-upper-sideband fast path (BL286BC)" begin
+    using Dates, Unitful, StaticArrays
+    using VLBIFiles.FITSIO: FITS
+
+    # DiFX 2.8.1, i.e. the era that never writes SIDEBAND = -1: nothing is classified, nothing moves.
+    p = get(ENV, "VLBIFILES_TEST_BL286BC",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/tracks/BL286BC/VLBA_BL286BC_bl286bc_BIN0_SRC0_0_240220T165900.idifits")
+    if !isfile(p)
+        @info "Skipping BL286BC PHASE-CAL fast-path test, file not found: $p"
+    else
+        uv = VLBI.load(VLBI.UVData, p)
+        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, 1, 1, 1]
+        @test VLBIFiles._corrvers(uv) == "DIFX-2.8.1"
+        pc = phase_cal(uv)
+        @test length(pc) == 15995
+        @test eltype(pc.pcal_1) == SMatrix{2,4,ComplexF32,8}
+        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, "DIFX-2.8.1", "PC_FREQ_1") === nothing
+        FITS(p) do f
+            hdu = f["PHASE-CAL"]
+            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+            fq2, re2, im2 = read(hdu, "PC_FREQ_2"), read(hdu, "PC_REAL_2"), read(hdu, "PC_IMAG_2")
+            @test all((1, 2, 8000, length(pc))) do k
+                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 4) &&
+                    ustrip.(u"Hz", pc.freq_2[k]) == reshape(fq2[:, k], 2, 4) &&
+                    pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4)) &&
+                    pc.pcal_2[k] == complex.(reshape(re2[:, k], 2, 4), reshape(im2[:, k], 2, 4))
+            end
+        end
+    end
+end
+
+@testitem "FITS-IDI LBA file, no PHASE-CAL table (V389B)" begin
+    using Dates, Unitful
+
+    # DiFX 1.5.4 with a lower-sideband band, but no PHASE-CAL table at all: nothing to classify, and
+    # the missing-table error is the same as it ever was. Its UV_DATA LSB band is all zeros, so only
+    # the metadata is worth asserting here.
+    p = get(ENV, "VLBIFILES_TEST_V389B",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/misc/lba/V389B.0.FITS")
+    if !isfile(p)
+        @info "Skipping V389B test, file not found: $p"
+    else
+        uv = VLBI.load(VLBI.UVData, p)
+        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, -1]
+        @test map(fw -> fw.freq, uv.freq_windows) == Float32[1.368e9, 1.432e9]u"Hz"
+        # difx2fits of that era spelled the version 'DiFX-1.5.4' — the parser must still place it
+        # below the DiFX 2.1 fixes, which is what makes a PHASE-CAL band of such a file `:values`
+        @test VLBIFiles._corrvers(uv) == "DiFX-1.5.4"
+        @test VLBIFiles._difx_version(VLBIFiles._corrvers(uv)) == v"1.5.4" < v"2.1"
+        @test_throws "No PHASE-CAL table" phase_cal(uv)
+        @test length(interferometer_model(uv)) > 0    # the tables it does have still read
     end
 end
 

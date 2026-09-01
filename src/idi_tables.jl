@@ -178,9 +178,13 @@ writes NaN into the last one. That NaN is an artefact rather than a measurement,
 here (`missing`) — the tone values of such rows are perfectly good and are kept. Its sign is such
 that it *adds* to the tone delay (`τ_corrected = τ_pcal + cable_cal`).
 
-**Lower-sideband bands are put into the sky-frequency convention** (`_tones_to_sky`), so that every
-band of the returned table means the same thing: `pcal[t, b]` is the sky-frequency phasor of the tone
-at `freq[t, b]`, and `freq[:, b]` ascends. All-upper-sideband files are untouched.
+**Lower-sideband bands are put into the sky-frequency convention**, so that every band of the
+returned table means the same thing: `pcal[t, b]` is the sky-frequency phasor of the tone at
+`freq[t, b]`, and `freq[:, b]` ascends. Which transform that takes depends on who wrote the file:
+three writer classes emit such a band and they disagree on both the tone order and the phase sense,
+so each band of each polarization is classified from its `PC_FREQ` ordering and the correlator
+version — see `_tone_sideband_ops`, which also lists the cases that are a hard error rather than a
+guess. All-upper-sideband files are untouched and skip the classification entirely.
 
 `STATE_1/2` (all NaN in difx2fits output) and `PC_RATE_1/2` are not exposed.
 """
@@ -191,17 +195,23 @@ function phase_cal(uv::UVData)
     # the tone arrays are NO_TONES*NO_BAND values laid out band-major, i.e. a column-major
     # (tone, band) matrix
     tones(::Type{T}, col) where {T} = _smatrices(T, col, ntone, nband)
+    freq_1, freq_2 = tones(Float64, tbl.PC_FREQ_1), tones(Float64, tbl.PC_FREQ_2)
     lsb = _lsb_bands(uv, nband)
-    tonevals(re, ims) = map(m -> _tones_to_sky(m, lsb), tones(ComplexF32, map((r, i) -> complex.(r, i), re, ims)))
+    # the writer version only ever classifies a lower-sideband band, so an all-USB file never even
+    # opens the primary header for it
+    corrvers = lsb === nothing ? nothing : _corrvers(uv)
+    ops_1 = _tone_sideband_ops(lsb, freq_1, corrvers, "PC_FREQ_1")
+    ops_2 = _tone_sideband_ops(lsb, freq_2, corrvers, "PC_FREQ_2")
+    tonevals(re, ims, ops) = map(m -> _tones_to_sky(m, ops), tones(ComplexF32, map((r, i) -> complex.(r, i), re, ims)))
     StructArray((;
         time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
         interval = _idi_seconds(tbl.TIME_INTERVAL),
         source_rawid = Int.(tbl.SOURCE_ID),
         antenna_no = Int.(tbl.ANTENNA_NO),
-        freq_1 = tones(Float64, tbl.PC_FREQ_1) .* u"Hz",
-        freq_2 = tones(Float64, tbl.PC_FREQ_2) .* u"Hz",
-        pcal_1 = tonevals(tbl.PC_REAL_1, tbl.PC_IMAG_1),
-        pcal_2 = tonevals(tbl.PC_REAL_2, tbl.PC_IMAG_2),
+        freq_1 = map(m -> _tonefreqs_to_sky(m, ops_1), freq_1) .* u"Hz",
+        freq_2 = map(m -> _tonefreqs_to_sky(m, ops_2), freq_2) .* u"Hz",
+        pcal_1 = tonevals(tbl.PC_REAL_1, tbl.PC_IMAG_1, ops_1),
+        pcal_2 = tonevals(tbl.PC_REAL_2, tbl.PC_IMAG_2, ops_2),
         cable_cal = map(c -> isnan(c) ? missing : c * u"s", tbl.CABLE_CAL),
     ))
 end
@@ -220,16 +230,153 @@ function _lsb_bands(uv::UVData, nband::Integer)
 end
 
 """
-    _tones_to_sky(pcal, lsb) -> pcal in the sky-frequency convention
+    _tone_sideband_ops(lsb, freqs, corrvers, what) -> nothing, or a per-band vector of ops
 
-Put the `[tone, band]` PHASE-CAL phasors of the lower-sideband bands (`lsb[b]`) into the same
-convention as the upper-sideband ones: **conjugate them and reverse the tone axis**. `lsb === nothing`
-(an all-upper-sideband file) returns the matrix unchanged.
+What each band's PHASE-CAL tones need to reach the sky-frequency convention: `:none` (they are
+already in it), `:values` (conjugate the values and reverse their tone axis, `PC_FREQ` untouched) or
+`:both` (that, and reverse the `PC_FREQ` axis along with them). `nothing` for an all-upper-sideband
+file — `lsb === nothing` then, no band is touched and nothing below is checked. `freqs` is the
+`[tone, band]` `PC_FREQ` column of one polarization, `corrvers` the file's raw version string
+(`_corrvers`), `what` the column name for error messages.
 
-The tones of an LSB band are detected in the BASEBAND, whose frequency axis runs DOWN in sky
-frequency: the values arrive conjugated, and in the reverse of the ascending-sky order that
-`PC_FREQ` is written in. Both halves are visible in the data, and only both together explain it —
-measured on BL178AC (VLBA 15 GHz, 8 IFs alternating LSB/USB, 10 stations × 2 receptors):
+Three writer classes emit a lower-sideband PHASE-CAL band, and they disagree on all of it:
+
+- **classic** — hardware correlators, and whatever else AIPS's PCCOR was written for: `PC_FREQ`
+  DESCENDS through the band, and the values are baseband-sense, correctly paired with it tone for
+  tone. PCCOR detects exactly this (a descending `PC_FREQ`) and conjugates the values in place. Here
+  the whole pair is reversed as well (`:both`), so that the returned `freq[:, b]` ascends like every
+  other band's. **Not verified against real data**: no public file with a lower-sideband PC table in
+  this convention could be found, so the branch follows PCCOR's semantics and nothing else.
+- **DiFX ≤ 2.0.1** — difx2fits of DiFX 1.5.x through 2.0.1: `PC_FREQ` ascends in sky frequency, but
+  the values are conjugated AND stored in the reverse (baseband) tone order. Two independent
+  difx2fits bugs, both fixed in DiFX 2.1 (svn r3828/r3829 of 2011-09-30 for the tone ordering, r4443
+  of 2012-05-03 for the lower-sideband sign; the 2.1 release notes of 2012-05-25 name both).
+  `:values` undoes them.
+- **DiFX ≥ 2.1**: the same `SIDEBAND = -1` labelling, but a clean table — ascending `PC_FREQ`,
+  correct pairing, sky-frequency phase sense — so `:none`. From DiFX 2.2 on the question stops
+  arising at all: it relabels every band upper-sideband and never writes `SIDEBAND = -1`.
+
+An ascending band therefore separates the last two classes by the writer version alone, and a file
+that does not identify it — no `CORRVERS` HISTORY card, or a string like `DIFX-trunk` that names no
+release — is a hard error: the two candidate transforms differ by a conjugation, so guessing would
+silently negate the band-centre phase of every LSB band. fourfit gates the same decision the same
+way, on the writer rather than on the data (`pcal_interp.c` conjugates a lower-sideband tone only for
+`idate > 2012124`, i.e. files younger than the DiFX 2.1 release).
+
+Two more cases are hard errors:
+
+- a band whose `PC_FREQ` is neither strictly ascending nor strictly descending, or that is not
+  consistently ordered across the table's rows: it belongs to no class. Not hypothetical — a 1999
+  VSOP file carries non-monotonic tone order (on its upper-sideband bands, where nothing depends on
+  it).
+- a NaN-padded tone axis in a band that needs reversing. difx2fits pads a band with fewer tones than
+  `NO_TONES` with NaN, at the START of the axis for a lower-sideband band, and reversing a padded
+  axis would misalign the tones from their frequencies. A fully populated axis (`NO_TONES` equal to
+  the actual tone count everywhere, as in every file at hand) reverses safely.
+
+The two polarizations are classified separately: `PC_FREQ_1` and `PC_FREQ_2` are separate columns and
+nothing forces them to agree, though they are identical value for value on every file at hand
+(BL178AC, BL286BC, BK255AQ, BL146_1).
+"""
+function _tone_sideband_ops(lsb, freqs, corrvers, what)
+    lsb === nothing && return nothing
+    isempty(freqs) && return nothing         # no rows to transform, hence nothing to classify
+    version = _difx_version(corrvers)
+    map(enumerate(lsb)) do (b, is_lsb)
+        is_lsb || return :none
+        orders = unique(_tone_order(m[:, b]) for m in freqs)
+        order = length(orders) == 1 ? only(orders) : :inconsistent
+        order === :ascending || order === :descending ||
+            error("$what band $b is lower-sideband, but its tone frequencies are " *
+                  (order === :inconsistent ?
+                       "not consistently monotonic over the table (orders seen: $(join(orders, ", ")))" :
+                       "neither strictly ascending nor strictly descending (row 1: $(freqs[1][:, b]))") *
+                  ". Neither lower-sideband writer convention produces such a band, so the one this " *
+                  "file uses cannot be resolved")
+        op = if order === :descending
+            :both                            # classic convention, per AIPS PCCOR
+        elseif version === nothing
+            says = corrvers === nothing ? "no CORRVERS HISTORY card in the primary header" :
+                                          "CORRVERS = $corrvers names no release"
+            error("$what band $b is lower-sideband with ascending tone frequencies, and the file does " *
+                  "not identify its correlator version ($says). Such a band means opposite things " *
+                  "depending on the writer: difx2fits of DiFX ≤ 2.0.1 wrote the values conjugated and " *
+                  "in reversed tone order, DiFX ≥ 2.1 writes them in the sky convention already, and " *
+                  "the two differ by a conjugation that no property of the table reveals")
+        elseif version < v"2.1"
+            :values                          # the DiFX ≤ 2.0.1 tone-order and sign bugs
+        else
+            :none                            # DiFX ≥ 2.1: clean
+        end
+        op === :none || all(m -> all(isfinite, m[:, b]), freqs) ||
+            error("$what band $b is lower-sideband and needs its tone axis reversed, but the axis is " *
+                  "NaN-padded (row 1: $(freqs[1][:, b])): difx2fits pads a band with fewer tones than " *
+                  "NO_TONES, at the start of the axis for a lower-sideband band, and reversing a padded " *
+                  "axis would pair the tones with the wrong frequencies")
+        op
+    end
+end
+
+# `:ascending` / `:descending` / `:unordered` for one band's tone frequencies, over the populated
+# slots only — a NaN-padded axis is still classifiable, and its padding is caught separately (and only
+# when it matters, i.e. when the band gets reversed). A band with a single tone has no order to read:
+# reversing it is a no-op, so it takes the ascending branch and the writer version alone decides it.
+function _tone_order(freqs)
+    fs = filter(isfinite, freqs)
+    length(fs) ≤ 1 ? :ascending :
+        issorted(fs, lt=<=) ? :ascending :
+        issorted(fs, lt=<=, rev=true) ? :descending : :unordered
+end
+
+"""
+    _corrvers(uv::UVData) -> the file's raw correlator version string, or `nothing`
+
+difx2fits records the DiFX version it ran as a `HISTORY CORRVERS = <version>` card in the primary
+header — `DIFX-2.0.1` on BL178AC, `DiFX-1.5.4` (that spelling) on the LBA file V389B, `DIFX-2.8.1`
+and `DIFX-2.9.0` on BL286BC/BK255AQ. The VLBA hardware correlator writes no such card (its version
+lives in `FXCORVER` and a `HISTORY CORREL SOFTWARE VERSION` card, 4.22 on BL146_1); `nothing` covers
+that and every non-DiFX writer.
+
+Only the primary header is read, and only for a file that has a lower-sideband band to classify.
+"""
+function _corrvers(uv::UVData)
+    hdr = FITS(uv.path) do fits
+        read_header(fits[1], String)         # raw 80-character cards: FITSHeader drops HISTORY text
+    end
+    for i in 1:80:length(hdr)
+        card = rstrip(hdr[i:min(i + 79, end)])
+        m = match(r"^HISTORY\s+CORRVERS\s*[=:]\s*(.*?)\s*$", card)
+        m === nothing || return strip(m[1], ['\'', ' '])
+    end
+    nothing
+end
+
+"""
+    _difx_version(corrvers) -> VersionNumber, or `nothing` when the string names no release
+
+Parses what `_corrvers` found: the `DIFX-`/`DiFX-` prefix is optional and case-insensitive, the rest
+must be a plain `x.y` or `x.y.z`. Development strings (`DIFX-trunk`, `DIFX-DEVEL`, `unknown`) name no
+release and give `nothing` — which is a hard error where the version matters (`_tone_sideband_ops`),
+deliberately, since a trunk build sits on either side of the DiFX 2.1 fixes.
+"""
+_difx_version(::Nothing) = nothing
+function _difx_version(corrvers::AbstractString)
+    m = match(r"^(?:difx[-_ ]?)?v?(\d+\.\d+(?:\.\d+)?)$"i, strip(corrvers))
+    m === nothing ? nothing : VersionNumber(m[1])
+end
+
+"""
+    _tones_to_sky(pcal, ops) -> pcal in the sky-frequency convention
+
+Apply the per-band ops of `_tone_sideband_ops` to the `[tone, band]` PHASE-CAL phasors: bands marked
+`:values` or `:both` are **conjugated and reversed along the tone axis**, `:none` bands (and every
+band of an all-upper-sideband file, `ops === nothing`) are returned exactly as they are on disk. Both
+transforming ops move the values the same way; they differ only in whether `PC_FREQ` moves with them
+(`_tonefreqs_to_sky`).
+
+For the DiFX ≤ 2.0.1 class (`:values`) the two halves of the transform are visible in the data, and
+only both together explain it — measured on BL178AC (VLBA 15 GHz, 8 IFs alternating LSB/USB,
+10 stations × 2 receptors, `CORRVERS = DIFX-2.0.1`):
 
 - the tone-pair GROUP DELAY `wrap(φ₂−φ₁)/(2π·Δf)` comes out with the same sign and magnitude on the
   LSB and USB IFs of every station (e.g. FD RCP: −28.8, −37.2, −29.4, −23.8, −24.7, −27.4, −31.1,
@@ -243,20 +390,37 @@ measured on BL178AC (VLBA 15 GHz, 8 IFs alternating LSB/USB, 10 stations × 2 re
 
 The transform leaves the tone-pair delay (and hence a consumer's `τ`) exactly as it was, and negates
 the band-centre phase — only both halves together do that: conjugation alone negates delay and phase,
-reversal alone negates the delay and keeps the phase. `freq` needs no change, being written in
-ascending sky order already.
+reversal alone negates the delay and keeps the phase. That is also why a DiFX ≥ 2.1 file cannot be
+told from a DiFX ≤ 2.0.1 one by any delay test, and why the version gate exists.
 
 The tone axis is reversed here while `_sideband_imsign` leaves the UV_DATA channel order alone,
 because the two axes come from opposite places: PHASE-CAL frequencies are read from the file's
-`PC_FREQ` (ascending sky order), so the values must be permuted to stay paired with them, whereas the
-UV_DATA frequency axis is synthesized from `freq_windows` and is simply made to descend to match the
-file's channel order.
+`PC_FREQ`, so the values must be permuted to stay paired with them, whereas the UV_DATA frequency
+axis is synthesized from `freq_windows` and is simply made to descend to match the file's channel
+order.
 """
 _tones_to_sky(m::SMatrix, ::Nothing) = m
-_tones_to_sky(m::SMatrix{NT,NB}, lsb::AbstractVector{Bool}) where {NT,NB} =
+_tones_to_sky(m::SMatrix{NT,NB}, ops::AbstractVector{Symbol}) where {NT,NB} =
     SMatrix{NT,NB}(ntuple(Val(NT*NB)) do i
         t, b = mod1(i, NT), cld(i, NT)
-        lsb[b] ? conj(m[NT + 1 - t, b]) : m[t, b]
+        ops[b] === :none ? m[t, b] : conj(m[NT + 1 - t, b])
+    end)
+
+"""
+    _tonefreqs_to_sky(freqs, ops) -> PC_FREQ in ascending sky order
+
+The `PC_FREQ` companion of `_tones_to_sky`: reverses the tone axis of the `:both` bands — the classic
+convention writes those descending, and the values move with them — and leaves everything else, the
+`:values` bands included, exactly as the file has it (those already ascend).
+
+Keeping this in step with `_tones_to_sky` is what makes `freq[:, b]` ascending and `pcal[t, b]` the
+phasor of `freq[t, b]` in *every* band of the returned table, whatever wrote it.
+"""
+_tonefreqs_to_sky(m::SMatrix, ::Nothing) = m
+_tonefreqs_to_sky(m::SMatrix{NT,NB}, ops::AbstractVector{Symbol}) where {NT,NB} =
+    SMatrix{NT,NB}(ntuple(Val(NT*NB)) do i
+        t, b = mod1(i, NT), cld(i, NT)
+        ops[b] === :both ? m[NT + 1 - t, b] : m[t, b]
     end)
 
 """
