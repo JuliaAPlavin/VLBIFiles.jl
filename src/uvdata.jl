@@ -159,6 +159,12 @@ strfloat_to_float(x::String) = parse(Float64, replace(x, "D" => "E"))
 # its ANTENNA_NO is the authoritative antenna number — matched to ARRAY_GEOMETRY by name (Memo 114: the
 # names agree), and carrying the feed poltypes/offsets ARRAY_GEOMETRY lacks. The AIPS AN path has no
 # ANTENNA HDU and numbers antennas by its own NOSTA (which must be distinct positive integers, §5).
+#
+# The ANTENNA table is time-ranged (Memo 114 §3.1), so a name may legitimately match several rows, and
+# difx2fits in fact emits one identical block per correlator job — 51 rows per antenna on BL178AL (51
+# jobs), 39 on BL178AT, 1 on the single-job BL178AC. Those rows are only usable here if they agree on
+# everything this reader takes from them; anything else would make the antenna time-dependent, which
+# `Antenna` cannot express, and is an error rather than a silent pick of the first row.
 function AntArray(geom_hdu::TableHDU, array_ix::Integer, antenna_table)
     header = read_header(geom_hdu)
     rows = geom_hdu |> columntable |> StructArray
@@ -168,7 +174,17 @@ function AntArray(geom_hdu::TableHDU, array_ix::Integer, antenna_table)
         dictionary(Int.(rows.NOSTA) .=> map(Antenna, rows))
     else
         dictionary(map(rows) do row
-            at = filteronly(r -> r.ARRAY == array_ix && strip(r.ANNAME) == strip(row.ANNAME), antenna_table)
+            ats = filter(r -> r.ARRAY == array_ix && strip(r.ANNAME) == strip(row.ANNAME), antenna_table)
+            isempty(ats) &&
+                error("ARRAY_GEOMETRY antenna $(strip(row.ANNAME)) of array $array_ix has no ANTENNA " *
+                      "table row; Memo 114 has the two tables name the same antennas")
+            at = first(ats)
+            _antenna_fields(r) = (r.ANTENNA_NO, strip(r.POLTYA), strip(r.POLTYB), first(r.POLAA), first(r.POLAB))
+            allequal(map(_antenna_fields, ats)) ||
+                error("antenna $(strip(row.ANNAME)) of array $array_ix has $(length(ats)) ANTENNA table " *
+                      "rows that disagree: ANTENNA_NO/POLTY/POLA are $(unique(map(_antenna_fields, ats))). " *
+                      "Repeated rows are expected (difx2fits writes one per correlator job) but a " *
+                      "time-dependent antenna cannot be represented here")
             ant = @set $(Antenna(row)).poltypes = Symbol.(strip.((at.POLTYA, at.POLTYB)))
             @reset ant.feed_offsets = deg2rad.((first(at.POLAA), first(at.POLAB)))
             Int(at.ANTENNA_NO) => ant
