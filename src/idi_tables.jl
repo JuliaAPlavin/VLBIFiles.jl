@@ -14,7 +14,28 @@ _idi_datetime(rdate::Date, days::Real) = DateTime(rdate) + Millisecond(round(Int
 _idi_datetimes(rdate::Date, days) = map(d -> _idi_datetime(rdate, d), days)
 _idi_seconds(days) = Float64.(days) .* 86400u"s"
 
-_reference_date(hdr::FITSHeader) = parse_fits_date(hdr["RDATE"])
+# The epoch those TIME columns count from. Memo 114 has every auxiliary table carry `RDATE` in its own
+# header, and every writer but one does — WSRT/DZB (JIVE) writes it in `ARRAY_GEOMETRY` alone, where
+# §3.2 makes it mandatory, and its FLAG/SYSTEM_TEMPERATURE tables are datable only through that one.
+# Taking it from there is exact rather than a guess: on all twelve FITS-IDI files at hand (difx2fits
+# 1.5.4 through 2.9.0, the VLBA hardware correlator, DZB, SFXC, e-MERLIN) every table's RDATE equals
+# the ARRAY_GEOMETRY one verbatim, and equals UV_DATA's DATE-OBS. Several arrays each carry their own
+# ARRAY_GEOMETRY (and their own RDATE); they agree in every file seen, and disagreeing ones name no
+# single epoch for a table that spans them.
+function _reference_date(uv::UVData, hdr::FITSHeader)
+    haskey(hdr, "RDATE") && return parse_fits_date(hdr["RDATE"])
+    dates = FITS(uv.path) do fits
+        hdrs = [read_header(fits[i]) for i in 1:length(fits) if name(fits[i]) == "ARRAY_GEOMETRY"]
+        unique(parse_fits_date(h["RDATE"]) for h in hdrs if haskey(h, "RDATE"))
+    end
+    isempty(dates) &&
+        error("the table has no RDATE keyword and neither has any ARRAY_GEOMETRY table of $(uv.path): " *
+              "the epoch its TIME column counts from cannot be resolved")
+    length(dates) == 1 ||
+        error("the table has no RDATE keyword and the ARRAY_GEOMETRY tables of $(uv.path) disagree on " *
+              "theirs ($(join(dates, ", "))): the epoch its TIME column counts from cannot be resolved")
+    only(dates)
+end
 
 function _idi_table(uv::UVData, extname::AbstractString)
     FITS(uv.path) do fits
@@ -140,7 +161,7 @@ function interferometer_model(uv::UVData)
     # (coefficient, band) matrix
     polyband(col) = _smatrices(Float64, col, npoly, nband)
     StructArray((;
-        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        time = _idi_datetimes(_reference_date(uv, hdr), tbl.TIME),
         interval = _idi_seconds(tbl.TIME_INTERVAL),
         source_rawid = Int.(tbl.SOURCE_ID),
         antenna_no = Int.(tbl.ANTENNA_NO),
@@ -172,7 +193,7 @@ function model_comps(uv::UVData)
     tbl, hdr = _idi_table(uv, "MODEL_COMPS")
     npol = _npol(tbl, hdr, "MODEL_COMPS", (:CLOCK_2, :DCLOCK_2))
     StructArray((;
-        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        time = _idi_datetimes(_reference_date(uv, hdr), tbl.TIME),
         source_rawid = Int.(tbl.SOURCE_ID),
         antenna_no = Int.(tbl.ANTENNA_NO),
         atmos = tbl.ATMOS .* u"s", datmos = tbl.DATMOS,
@@ -197,7 +218,7 @@ function calc_table(uv::UVData)
     tbl, hdr = _idi_table(uv, "CALC")
     _check_length(tbl.WOBXY, 2, "CALC WOBXY")
     StructArray((;
-        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        time = _idi_datetimes(_reference_date(uv, hdr), tbl.TIME),
         ut1_utc = tbl.var"UT1-UTC" .* u"s",
         iat_utc = tbl.var"IAT-UTC" .* u"s",
         a1_iat = tbl.var"A1-IAT" .* u"s",
@@ -259,7 +280,7 @@ function phase_cal(uv::UVData)
     ops_2 = npol == 2 ? _tone_sideband_ops(lsb, freq_2, corrvers, "PC_FREQ_2") : nothing
     tonevals(re, ims, ops) = map(m -> _tones_to_sky(m, ops), tones(ComplexF32, map((r, i) -> complex.(r, i), re, ims)))
     StructArray((;
-        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        time = _idi_datetimes(_reference_date(uv, hdr), tbl.TIME),
         interval = _idi_seconds(tbl.TIME_INTERVAL),
         source_rawid = Int.(tbl.SOURCE_ID),
         antenna_no = Int.(tbl.ANTENNA_NO),
@@ -500,7 +521,7 @@ function system_temperature(uv::UVData)
     _check_length(tbl.TSYS_1, nband, "SYSTEM_TEMPERATURE TSYS_1")
     npol == 2 && _check_length(tbl.TSYS_2, nband, "SYSTEM_TEMPERATURE TSYS_2")
     StructArray((;
-        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        time = _idi_datetimes(_reference_date(uv, hdr), tbl.TIME),
         interval = _idi_seconds(tbl.TIME_INTERVAL),
         source_rawid = Int.(tbl.SOURCE_ID),
         antenna_no = Int.(tbl.ANTENNA_NO),
@@ -564,7 +585,7 @@ function weather(uv::UVData)
         (hasproperty(tbl, :PRECIPITATION) ? (; precipitation = tbl.PRECIPITATION .* u"cm") : (;))...,
     )
     StructArray((;
-        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        time = _idi_datetimes(_reference_date(uv, hdr), tbl.TIME),
         interval = _idi_seconds(tbl.TIME_INTERVAL),
         antenna_no = Int.(tbl.ANTENNA_NO),
         temperature = tbl.TEMPERATURE .* u"°C",
@@ -614,7 +635,7 @@ function flags(uv::UVData)
     end
     nwidened > 0 && @warn("FLAG rows narrower than the whole antenna were widened to it (over-flagging)",
                           nwidened, ntotal=length(tbl), antenna_seconds=widened_seconds, path=uv.path)
-    rdate = _reference_date(hdr)
+    rdate = _reference_date(uv, hdr)
     StructArray((;
         antenna_no = map(a -> Int(a[1]), tbl.ANTS),
         source_rawid = Int.(tbl.SOURCE_ID),

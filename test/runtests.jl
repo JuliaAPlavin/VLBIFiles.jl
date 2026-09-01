@@ -2324,6 +2324,47 @@ end
     end
 end
 
+@testitem "RDATE fallback to ARRAY_GEOMETRY" begin
+    using Dates
+    using VLBIFiles.FITSIO: FITS, FITSHeader, read_header, get_comment
+
+    # RDATE is the epoch the auxiliary tables' TIME columns count from. Memo 114 has every such table
+    # carry it, and every writer but one does — WSRT/DZB (JIVE) writes it in ARRAY_GEOMETRY alone,
+    # where §3.2 makes it mandatory. Taking it from there is exact rather than a guess: on all twelve
+    # FITS-IDI files at hand (difx2fits 1.5.4 through 2.9.0, the VLBA hardware correlator, DZB, SFXC,
+    # e-MERLIN) every table's RDATE equals the ARRAY_GEOMETRY one, verbatim.
+    cd(dirname(@__FILE__))
+    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
+    uv = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
+    hdr = FITS("./data/BL146_1.fits") do f
+        # the empirical claim itself, on a file that does write RDATE everywhere
+        rdates = unique(read_header(f[i])["RDATE"] for i in 1:length(f) if haskey(read_header(f[i]), "RDATE"))
+        @test rdates == ["2007-08-23"]
+        read_header(f["SYSTEM_TEMPERATURE"])
+    end
+    @test VLBIFiles._reference_date(uv, hdr) == Date(2007, 8, 23)    # the table's own RDATE, as before
+    ks = filter(!=("RDATE"), keys(hdr))
+    nordate = FITSHeader(ks, Any[hdr[k] for k in ks], [get_comment(hdr, k) for k in ks])
+    @test !haskey(nordate, "RDATE")
+    @test VLBIFiles._reference_date(uv, nordate) == Date(2007, 8, 23)
+
+    # ...and the file the fallback exists for: DZB writes no RDATE in any table header, so its FLAG
+    # and SYSTEM_TEMPERATURE tables are datable only through ARRAY_GEOMETRY.
+    root = get(ENV, "VLBIFILES_TEST_JIVE",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/jive")
+    p = joinpath(root, "ep075f_WSRT.IDI1")
+    if !isfile(p)
+        @info "Skipping DZB RDATE fallback test, file not found: $p"
+    else
+        uvd = VLBI.load(VLBI.UVData, p)
+        FITS(p) do f
+            @test !haskey(read_header(f["FLAG"]), "RDATE")
+            @test read_header(f["ARRAY_GEOMETRY"])["RDATE"] == "2013-05-26"
+            @test VLBIFiles._reference_date(uvd, read_header(f["FLAG"])) == Date(2013, 5, 26)
+        end
+    end
+end
+
 @testitem "duplicated table names (e-MERLIN)" begin
     # `fits[extname]` answers with the FIRST HDU of that name and says nothing about the others, so a
     # file that repeats a table name is read as its first copy alone. Real files do repeat one: this
