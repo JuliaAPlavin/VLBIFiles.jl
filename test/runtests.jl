@@ -839,6 +839,7 @@ end
 @testitem "uvf NAXIS=6 no IF axis (ATCA)" begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
+    using AxisKeys
 
     p = joinpath(@__DIR__, "data", "0332-391.uvfits")
     isfile(p) || download("https://github.com/astro-informatics/purify/raw/development/data/atca/0332-391.uvfits", p)
@@ -852,7 +853,15 @@ end
     @test length(uv.ant_arrays) == 1
     @test length(only(uv.ant_arrays).antennas) == 6
 
-    @test length(VLBIFiles.uvtable_wide(uv)) == 22675
+    wt = VLBIFiles.uvtable_wide(uv)
+    @test length(wt) == 22675
+
+    # this file's FREQ axis descends (CDELT4 < 0, no FQ table ⇒ sideband from sign(CDELT)), and its
+    # values are still sky-convention ones: UVFITS gets NO sideband conjugation, unlike FITS-IDI
+    # where the same `sideband == -1` means a baseband spectrum (see `_sideband_imsign`)
+    @test uv.freq_windows[1].sideband == -1
+    @test issorted(axiskeys(wt.visibility[1], :freq); rev=true)
+    @test AxisKeys.keyless_unname(wt.visibility[1]).imsign === nothing
 
     tbl = uvtable(uv)
     @test length(tbl) > 0
@@ -1295,6 +1304,11 @@ end
     @test cc[1,1] === c[1,1] && cc[1,3] === c[1,3]
     @test cc[1,2] === conj(c[1,2]) && cc[2,2] === conj(c[2,2])
     @test allocs(cc, 2, 3, 100) == 0
+
+    # one imsign entry per channel, checked at construction: getindex is `@propagate_inbounds` and
+    # consumers iterate under `@inbounds`, so a short vector would read out of bounds instead of throwing
+    @test_throws "imsign has 2 entries" VLBIFiles.FitsVMatrix(blk, nc, ns, nch, Int8[1, -1])
+    @test_throws "imsign has 4 entries" VLBIFiles.FitsVMatrix(blk, nc, ns, nch, Int8[1, -1, 1, 1])
 end
 
 @testitem "weight matrices" begin
@@ -1416,6 +1430,28 @@ end
     @test VLBIFiles.prefetch!(VLBIFiles.uvtable_wide(uv).visibility, 1:10) === nothing
 end
 
+@testitem "UV_DATA axis order" begin
+    using VLBIFiles: FITSIO
+
+    p = joinpath(@__DIR__, "data", "BL146_1.fits")
+    isfile(p) || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", p)
+    ax = FITSIO.FITS(p) do fits
+        VLBIFiles.axis_types(FITSIO.read_header(fits["UV_DATA"]))
+    end
+    @test ax == ["COMPLEX", "STOKES", "FREQ", "BAND", "RA", "DEC"]
+    @test VLBIFiles._assert_idi_axis_order(ax, p)
+    @test VLBIFiles._assert_idi_axis_order(["COMPLEX", "STOKES", "FREQ", "IF", "RA", "DEC"], p)   # Obit's legacy band name
+
+    # everything downstream reads the matrix positionally (the (COMPLEX, stokes, FREQ×BAND) reshape,
+    # the per-channel freq axis, imsign), so a permuted or truncated axis list must not get through
+    @test_throws "expected COMPLEX, STOKES, FREQ, BAND" VLBIFiles._assert_idi_axis_order(
+        ["COMPLEX", "STOKES", "BAND", "FREQ", "RA", "DEC"], p)
+    @test_throws "expected COMPLEX, STOKES, FREQ, BAND" VLBIFiles._assert_idi_axis_order(
+        ["STOKES", "COMPLEX", "FREQ", "BAND", "RA", "DEC"], p)
+    @test_throws "expected COMPLEX, STOKES, FREQ, BAND" VLBIFiles._assert_idi_axis_order(
+        ["COMPLEX", "STOKES", "FREQ"], p)
+end
+
 @testitem "parse_fits_date" begin
     using Dates
     @test VLBIFiles.parse_fits_date("2026-01-09") == Date(2026, 1, 9)
@@ -1431,6 +1467,12 @@ end
 
     ν = band_frequencies(uv)
     @test ν ≈ [8.40549, 8.41349, 8.42149, 8.42949]u"GHz"
+
+    # the frequency-table/NO_BAND agreement is checked for every file, not only for the ones with a
+    # lower-sideband band to resolve: this one is all-USB (and gets no per-band transform at all)
+    @test length(uv.freq_windows) == 4 && all(fw -> fw.sideband == 1, uv.freq_windows)
+    @test VLBIFiles._lsb_bands(uv, 4) === nothing
+    @test_throws "NO_BAND=5" VLBIFiles._lsb_bands(uv, 5)
 
     imod = interferometer_model(uv)
     @test length(imod) == 640

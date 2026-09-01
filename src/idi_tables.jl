@@ -46,8 +46,9 @@ _check_length(col, n, what) = isempty(col) || length(first(col)) == n ||
 as `FrequencyWindow.freq`, which is Float32 and loses ~1 Hz at 15 GHz.
 
 It is the reference frequency of the `interferometer_model` phase-delay polynomials:
-`pdelay[k, b] == gdelay[k] * band_frequencies(uv)[b]` holds to double precision. For upper-sideband
-VLBA data it is the **low-frequency end** of the band (channel 1), not its centre; the FREQ axis
+`pdelay[k, b] == gdelay[k] * band_frequencies(uv)[b]` holds to double precision. It is the **band
+edge at channel 1**, not the band centre: the low-frequency end for an upper-sideband band, the
+high-frequency end for a lower-sideband one (whose channels descend in sky frequency). The FREQ axis
 `CRPIX` is not applied here, so with a non-unity `CRPIX` it sits that many channels off channel 1.
 """
 function band_frequencies(uv::UVData)
@@ -78,7 +79,8 @@ Columns:
 - `gdelay_1/2`: group-delay polynomial per polarization, coefficient `k` in `s/sᵏ`.
 - `grate_1/2`: its term-by-term time derivative, coefficient `k` in `(s/s)/sᵏ`.
 - `pdelay_1/2`: phase-delay polynomial, `[coefficient, band]`, coefficient `k` in `turns/sᵏ`.
-  The reference frequency of band `b` is `band_frequencies(uv)[b]` — the band edge, not its centre.
+  The reference frequency of band `b` is `band_frequencies(uv)[b]` — the band edge at channel 1
+  (low-frequency for an upper-sideband band, high-frequency for a lower-sideband one), not its centre.
 - `prate_1/2`: its time derivative, `[coefficient, band]`, in `Hz/sᵏ`.
 
 Polynomial coefficients are dimensionless numbers (their units differ per coefficient), all other
@@ -208,10 +210,12 @@ end
 # all-USB no-op: every value is then returned exactly as it is on disk).
 function _lsb_bands(uv::UVData, nband::Integer)
     fws = uv.freq_windows
-    any(fw -> fw.sideband < 0, fws) || return nothing
+    # checked for every file, not just the lower-sideband ones: the two band counts disagreeing means
+    # the table and the data matrix describe different band sets, which no per-band read survives
     length(fws) == nband ||
         error("the file has $(length(fws)) frequency windows but the table declares NO_BAND=$nband: " *
-              "the per-band sideband of a lower-sideband file cannot be resolved")
+              "the per-band sideband cannot be resolved")
+    any(fw -> fw.sideband < 0, fws) || return nothing
     Bool[fw.sideband < 0 for fw in fws]
 end
 
@@ -237,8 +241,16 @@ measured on BL178AC (VLBA 15 GHz, 8 IFs alternating LSB/USB, 10 stations × 2 re
   same-sideband pairs +0.974 (median, 231/240 positive), LSB–USB pairs of the same BBC **−0.969**
   (median, 77/80 negative). Conjugating the LSB tones turns the latter into +0.969.
 
-The reversal leaves the tone-pair delay (and hence a consumer's `τ`) exactly as it was, and negates
-the band-centre phase; `freq` needs no change, being written in ascending sky order already.
+The transform leaves the tone-pair delay (and hence a consumer's `τ`) exactly as it was, and negates
+the band-centre phase — only both halves together do that: conjugation alone negates delay and phase,
+reversal alone negates the delay and keeps the phase. `freq` needs no change, being written in
+ascending sky order already.
+
+The tone axis is reversed here while `_sideband_imsign` leaves the UV_DATA channel order alone,
+because the two axes come from opposite places: PHASE-CAL frequencies are read from the file's
+`PC_FREQ` (ascending sky order), so the values must be permuted to stay paired with them, whereas the
+UV_DATA frequency axis is synthesized from `freq_windows` and is simply made to descend to match the
+file's channel order.
 """
 _tones_to_sky(m::SMatrix, ::Nothing) = m
 _tones_to_sky(m::SMatrix{NT,NB}, lsb::AbstractVector{Bool}) where {NT,NB} =

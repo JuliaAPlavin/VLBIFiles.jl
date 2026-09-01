@@ -17,7 +17,12 @@ struct FitsVMatrix{T,P,S} <: AbstractMatrix{Complex{T}}
 end
 FitsVMatrix(flat::AbstractArray, n_complex, n_stokes, n_chan, imsign=nothing) =
     FitsVMatrix(NamedDimsArray(reshape(flat, n_complex, n_stokes, n_chan), _BLOCK_AXES), imsign)
-FitsVMatrix(block::AbstractArray{T,3}, imsign=nothing) where T = FitsVMatrix{T,typeof(block),typeof(imsign)}(block, imsign)
+FitsVMatrix(block::AbstractArray{T,3}, imsign=nothing) where T = FitsVMatrix{T,typeof(block),typeof(imsign)}(block, _checked_imsign(block, imsign))
+# `getindex` is `@propagate_inbounds` and consumers iterate under `@inbounds` (Fringy gridding), so a
+# too-short imsign reads out of bounds instead of throwing: its length is checked here, once per row.
+_checked_imsign(block, ::Nothing) = nothing
+_checked_imsign(block, imsign) = length(imsign) == size(block, :channel) ? imsign :
+    error("imsign has $(length(imsign)) entries, expected one per channel ($(size(block, :channel)))")
 Base.size(v::FitsVMatrix) = (size(v.block, :stokes), size(v.block, :channel))
 Base.@propagate_inbounds Base.getindex(v::FitsVMatrix, s::Int, k::Int) =
     complex(v.block[COMPLEX=1, stokes=s, channel=k], _im(v, s, k))

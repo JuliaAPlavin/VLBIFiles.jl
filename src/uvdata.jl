@@ -316,6 +316,24 @@ function uvtable(uv::UVData)
 end
 
 
+"""
+    uvtable_wide(uv::UVData) -> StructArray
+
+The file's visibility records, one row each, with the record's whole (stokes, channel) matrix kept
+wide: `baseline`, `datetime`, `uvw`, `source_id`, `visibility`, `weight` (plus `int_time` when the
+file has `INTTIM`). The two matrices are lazy views into the mmapped data block, keyed by `stokes`
+and by `freq` — one frequency per channel, the bands concatenated in `uv.freq_windows` order.
+
+The `freq` axis is **not sorted**: channels keep the order they have in the file, so within a
+lower-sideband band the frequencies DESCEND (that band is written as a baseband spectrum), making the
+axis non-monotonic across a mixed-sideband file. The values are put on the same sky convention by
+conjugating those channels — see `_sideband_imsign`, which also explains why UVFITS files get no
+conjugation at all.
+
+This differs from AIPS FITLD, which instead reverses the channels of a lower-sideband band so that
+every frequency axis ascends. The (freq, value) pairs are the same as AIPS's either way; only their
+order within such a band differs, so a consumer that needs monotone frequencies sorts by `freq`.
+"""
 function uvtable_wide(uv::UVData)
     FITS(uv.path) do fits
         haskey(fits, "UV_DATA") ? _widetable_fitsidi(uv, fits) : _widetable_uvfits(uv, fits)
@@ -355,6 +373,15 @@ function _assert_uvw_seconds(fh, ks)
     end
 end
 
+# The data matrix is read positionally everywhere downstream: `_viscell` reshapes it as
+# (COMPLEX, stokes, FREQ×BAND), `frequencies(freq_windows)` and `_sideband_imsign` lay their per-channel
+# vectors out band-major to match. A file with permuted axes would be silently misread, hence this check.
+# 'IF' is the legacy name Obit writes the band axis under (Memo 114 Table 12 calls it 'BAND').
+_assert_idi_axis_order(axtypes, path) =
+    length(axtypes) ≥ 4 && axtypes[1] == "COMPLEX" && axtypes[2] == "STOKES" &&
+    axtypes[3] == "FREQ" && axtypes[4] ∈ ("BAND", "IF") ||
+        error("UV_DATA axes are $(join(axtypes, ", ")) in $path, expected COMPLEX, STOKES, FREQ, BAND (or IF) first")
+
 # L1 analysis cell: transform one record's L0 N-D array `nd` into a (stokes,channel) complex KeyedArray.
 # `keyless_unname` hands FitsVMatrix the raw block so it can reshape COMPLEX/stokes/(FREQ×BAND) into its
 # named (COMPLEX,stokes,channel) view (re/im combined on access). The stokes axis carries over from `nd`
@@ -380,6 +407,11 @@ whole-band delay search saw a twin peak at 77–99 % of the true one.
 
 The sign is applied to the imaginary part per channel, so weights (real) and flags (whole-antenna time
 ranges) need no companion change.
+
+The channel ORDER is left as the file has it — only the axis values descend within an LSB band.
+PHASE-CAL is treated the other way round (`_tones_to_sky` reverses its tone axis) because its
+frequencies are read from the file (`PC_FREQ`, in ascending sky order) instead of being synthesized
+from `freq_windows`, so there it is the values that have to move to stay paired with them.
 """
 function _sideband_imsign(freq_windows)
     any(fw -> fw.sideband < 0, freq_windows) || return nothing
@@ -392,6 +424,7 @@ function _widetable_fitsidi(uv, fits)
     fh   = read_header(hdu)
     cols = lazycolumntable(hdu)                             # L0: FLUX/WEIGHT are faithful N-D KeyedArray columns
     _assert_uvw_seconds(fh, uvw_keys(keys(cols)))
+    _assert_idi_axis_order(axis_types(fh), uv.path)
     n_stokes, nchan_per_IF, n_IF = _layout(uv); n_total = nchan_per_IF * n_IF
     n_complex = fh["MAXIS1"]
     # eager scalar metadata in one pread pass (FLUX/WEIGHT — the array columns — are dropped first)
