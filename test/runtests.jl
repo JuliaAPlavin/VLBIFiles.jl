@@ -1915,9 +1915,9 @@ end
     v = VLBIFiles._difx_version
     # the five real files this reader is checked against
     @test v("DIFX-2.0.1") == v"2.0.1"        # BL178AC
-    @test v("DIFX-2.1") == v"2.1"            # BL178AL and BL178AT — the release that fixed both bugs
+    @test v("DIFX-2.1") == v"2.1"            # BL178AL, BL178AT, BD152IE — the release that fixed both bugs
     @test v("DiFX-1.5.4") == v"1.5.4"        # V389B — difx2fits of that era spelled it this way
-    @test v("DIFX-2.8.1") == v"2.8.1"        # BL286BC
+    @test v("DIFX-2.8.1") == v"2.8.1"        # BL286BC, a track too large to publish
     @test v("DIFX-2.9.0") == v"2.9.0"        # BK255AQ
     # spelling variants of the same thing
     @test v("difx-2.5.2") == v("DIFX_2.5.2") == v("DIFX 2.5.2") == v("2.5.2") == v("v2.5.2") == v"2.5.2"
