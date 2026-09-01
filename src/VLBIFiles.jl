@@ -69,11 +69,4 @@ Core.eval(VLBI, Expr(:export, _names...))
 using ..InterferometricModels
 end
 
-# using PrecompileTools
-# @compile_workload begin
-#     load(joinpath(@__DIR__, "../test/data/map.fits"))
-#     load(joinpath(@__DIR__, "../test/data/vis.fits"))
-#     load(joinpath(@__DIR__, "../test/data/difmap_model_empty.mod"))
-# end
-
 end
