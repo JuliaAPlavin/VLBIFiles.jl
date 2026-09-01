@@ -1606,142 +1606,134 @@ end
         reason = "BBC Synth Unlocked")
 end
 
-@testitem "FITS-IDI model tables (BK255AQ)" tags=[:external_data, :local_bigdata] begin
+@testitem "FITS-IDI model tables (BK255AQ)" tags=[:external_data] setup=[TestData] begin
     using Dates, Unitful, UnitfulAngles, Statistics, StaticArrays
 
-    p = "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.idifits"
-    if !isfile(p)
-        @info "Skipping BK255AQ model-table test, file not found: $p"
-    else
-        uv = VLBI.load(VLBI.UVData, p)
-        imod = interferometer_model(uv)
-        mc = model_comps(uv)
-        @test length(imod) == 11196 && length(mc) == 11196
-        @test (imod.time, imod.antenna_no, imod.source_rawid) == (mc.time, mc.antenna_no, mc.source_rawid)
+    p = testdata("vlba-difx/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.excerpt.idifits")
+    uv = VLBI.load(VLBI.UVData, p)
+    imod = interferometer_model(uv)
+    mc = model_comps(uv)
+    @test length(imod) == 11196 && length(mc) == 11196
+    @test (imod.time, imod.antenna_no, imod.source_rawid) == (mc.time, mc.antenna_no, mc.source_rawid)
 
-        # 725 contiguous 120 s intervals; the last one starts on the day AFTER RDATE — the tables count
-        # days from RDATE midnight continuously (TIME = 1.2653 d), they do not reset at midnight
-        @test length(unique(imod.time)) == 725
-        @test extrema(imod.time) == (DateTime("2026-01-09T06:12:00"), DateTime("2026-01-10T06:22:00"))
-        @test all(x -> isapprox(x, 120u"s"; rtol=1e-6), imod.interval)   # TIME_INTERVAL is Float32 days
+    # 725 contiguous 120 s intervals; the last one starts on the day AFTER RDATE — the tables count
+    # days from RDATE midnight continuously (TIME = 1.2653 d), they do not reset at midnight
+    @test length(unique(imod.time)) == 725
+    @test extrema(imod.time) == (DateTime("2026-01-09T06:12:00"), DateTime("2026-01-10T06:22:00"))
+    @test all(x -> isapprox(x, 120u"s"; rtol=1e-6), imod.interval)   # TIME_INTERVAL is Float32 days
 
-        # the polynomials decompose exactly: total = geometry + atmosphere − clock
-        @test maximum(i -> abs(imod.gdelay_1[i][1]*u"s" - (mc.gdelay[i] + mc.atmos[i] - mc.clock_1[i])), eachindex(imod)) ≤ 1e-17u"s"
-        @test maximum(i -> abs(imod.grate_1[i][1] - (mc.grate[i] + mc.datmos[i] - mc.dclock_1[i])), eachindex(imod)) ≤ 1e-20
-        # no polarization dependence in this correlator model
-        @test imod.gdelay_1 == imod.gdelay_2 && imod.pdelay_1 == imod.pdelay_2 && mc.clock_1 == mc.clock_2
+    # the polynomials decompose exactly: total = geometry + atmosphere − clock
+    @test maximum(i -> abs(imod.gdelay_1[i][1]*u"s" - (mc.gdelay[i] + mc.atmos[i] - mc.clock_1[i])), eachindex(imod)) ≤ 1e-17u"s"
+    @test maximum(i -> abs(imod.grate_1[i][1] - (mc.grate[i] + mc.datmos[i] - mc.dclock_1[i])), eachindex(imod)) ≤ 1e-20
+    # no polarization dependence in this correlator model
+    @test imod.gdelay_1 == imod.gdelay_2 && imod.pdelay_1 == imod.pdelay_2 && mc.clock_1 == mc.clock_2
 
-        ν = ustrip.(u"Hz", band_frequencies(uv))
-        @test ν == [15112.25, 15240.25, 15368.25, 15496.25] .* 1e6   # band edges (channel 1), not centres
-        pderr = maximum(eachindex(imod)) do i
-            maximum(b -> abs(imod.pdelay_1[i][1, b] / ν[b] - imod.gdelay_1[i][1]), eachindex(ν))
-        end
-        @test pderr ≤ 1e-17
-
-        # consecutive polynomials of one (antenna, source) join at dt = 120 s to double precision,
-        # pinning the grid spacing and the `time` conversion. Continuity cannot by itself distinguish an
-        # interval-start epoch from an interval-centre one — that comes from the recomputation reported
-        # in astrometry/explore/REPORT-model.md §1.4; here the raw epoch is pinned by imod[1].time below.
-        rowix = Dict((imod.time[i], imod.antenna_no[i], imod.source_rawid[i]) => i for i in eachindex(imod))
-        succ = map(eachindex(imod)) do i
-            get(rowix, (imod.time[i] + Second(120), imod.antenna_no[i], imod.source_rawid[i]), nothing)
-        end
-        joined = findall(!isnothing, succ)
-        @test length(joined) == 7883
-        # 2e-17 s is a few ulp of the ~13 ms delay itself
-        @test maximum(i -> abs(evalpoly(120.0, Tuple(imod.gdelay_1[i])) - imod.gdelay_1[succ[i]][1]), joined) ≤ 2e-17
-
-        # pinned rows
-        @test imod[1].time == DateTime("2026-01-09T06:12:00") && imod[1].antenna_no == 1 && imod[1].source_rawid == 1
-        @test imod[1].gdelay_1[1] == -0.012896901761811144
-        @test mc[5000] == (time = DateTime("2026-01-09T16:58:00"), source_rawid = 24, antenna_no = 3,
-            atmos = 1.4146063174462302e-8u"s", datmos = 1.1402555700464393e-12,
-            gdelay = -0.011653201439881956u"s", grate = 9.492498600154922e-7,
-            clock_1 = 1.3285771088083237e-5u"s", dclock_1 = 2.7396585688954645e-13,
-            clock_2 = 1.3285771088083237e-5u"s", dclock_2 = 2.7396585688954645e-13)
-
-        calc = calc_table(uv)
-        @test length(calc) == 5
-        @test calc.time == DateTime(2026, 1, 8) .+ Day.(0:4)
-        @test calc.ut1_utc[2] ≈ 0.07226u"s" && calc.iat_utc[2] == 37u"s"
-        @test calc.xp[2] ≈ 0.10061u"arcsecond" && calc.yp[2] ≈ 0.33781u"arcsecond"
-        @test all(iszero, calc.dpsi) && all(iszero, calc.deps)   # no celestial pole offsets applied
+    ν = ustrip.(u"Hz", band_frequencies(uv))
+    @test ν == [15112.25, 15240.25, 15368.25, 15496.25] .* 1e6   # band edges (channel 1), not centres
+    pderr = maximum(eachindex(imod)) do i
+        maximum(b -> abs(imod.pdelay_1[i][1, b] / ν[b] - imod.gdelay_1[i][1]), eachindex(ν))
     end
+    @test pderr ≤ 1e-17
+
+    # consecutive polynomials of one (antenna, source) join at dt = 120 s to double precision,
+    # pinning the grid spacing and the `time` conversion. Continuity cannot by itself distinguish an
+    # interval-start epoch from an interval-centre one — that comes from the recomputation reported
+    # in astrometry/explore/REPORT-model.md §1.4; here the raw epoch is pinned by imod[1].time below.
+    rowix = Dict((imod.time[i], imod.antenna_no[i], imod.source_rawid[i]) => i for i in eachindex(imod))
+    succ = map(eachindex(imod)) do i
+        get(rowix, (imod.time[i] + Second(120), imod.antenna_no[i], imod.source_rawid[i]), nothing)
+    end
+    joined = findall(!isnothing, succ)
+    @test length(joined) == 7883
+    # 2e-17 s is a few ulp of the ~13 ms delay itself
+    @test maximum(i -> abs(evalpoly(120.0, Tuple(imod.gdelay_1[i])) - imod.gdelay_1[succ[i]][1]), joined) ≤ 2e-17
+
+    # pinned rows
+    @test imod[1].time == DateTime("2026-01-09T06:12:00") && imod[1].antenna_no == 1 && imod[1].source_rawid == 1
+    @test imod[1].gdelay_1[1] == -0.012896901761811144
+    @test mc[5000] == (time = DateTime("2026-01-09T16:58:00"), source_rawid = 24, antenna_no = 3,
+        atmos = 1.4146063174462302e-8u"s", datmos = 1.1402555700464393e-12,
+        gdelay = -0.011653201439881956u"s", grate = 9.492498600154922e-7,
+        clock_1 = 1.3285771088083237e-5u"s", dclock_1 = 2.7396585688954645e-13,
+        clock_2 = 1.3285771088083237e-5u"s", dclock_2 = 2.7396585688954645e-13)
+
+    calc = calc_table(uv)
+    @test length(calc) == 5
+    @test calc.time == DateTime(2026, 1, 8) .+ Day.(0:4)
+    @test calc.ut1_utc[2] ≈ 0.07226u"s" && calc.iat_utc[2] == 37u"s"
+    @test calc.xp[2] ≈ 0.10061u"arcsecond" && calc.yp[2] ≈ 0.33781u"arcsecond"
+    @test all(iszero, calc.dpsi) && all(iszero, calc.deps)   # no celestial pole offsets applied
 end
 
-@testitem "FITS-IDI instrumental tables (BK255AQ)" tags=[:external_data, :local_bigdata] begin
+@testitem "FITS-IDI instrumental tables (BK255AQ)" tags=[:external_data] setup=[TestData] begin
     using Dates, Unitful, UnitfulAstro, Statistics, StaticArrays
     using VLBIFiles.FITSIO: FITS
 
-    p = "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.idifits"
-    if !isfile(p)
-        @info "Skipping BK255AQ instrumental-table test, file not found: $p"
-    else
-        uv = VLBI.load(VLBI.UVData, p)
+    p = testdata("vlba-difx/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.excerpt.idifits")
+    uv = VLBI.load(VLBI.UVData, p)
 
-        pc = phase_cal(uv)
-        @test length(pc) == 18159
-        @test pc.time[1] == DateTime("2026-01-09T06:14:14")
-        @test pc.interval[1] ≈ 30u"s"  rtol=1e-6
-        # two tones per band, 95 MHz apart, the same all session and for both polarizations
-        @test allequal(pc.freq_1) && pc.freq_1 == pc.freq_2
-        @test pc.freq_1[1] ≈ [15129 15257 15385 15513; 15224 15352 15480 15608]u"MHz"
-        @test pc.freq_1[1][:, 1] .+ (0:3)' .* 128u"MHz" ≈ pc.freq_1[1]
-        @test pc.pcal_1[1][1, 1] === -0.0025232236f0 - 0.00016750582f0im
-        # DiFX 2.9 relabels every band upper-sideband (DiFX ≥ 2.2 never writes SIDEBAND = -1), so the
-        # tones take the fast path: no classification, values and frequencies verbatim from disk
-        @test all(fw -> fw.sideband == 1, uv.freq_windows)
-        @test VLBIFiles._corrvers(uv) == "DIFX-2.9.0" && VLBIFiles._difx_version("DIFX-2.9.0") ≥ v"2.1"
-        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, "DIFX-2.9.0", "PC_FREQ_1") === nothing
-        FITS(p) do f
-            hdu = f["PHASE-CAL"]
-            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
-            @test all((1, 2, 5000, length(pc))) do k
-                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 4) &&
-                    pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4))
-            end
+    pc = phase_cal(uv)
+    @test length(pc) == 18159
+    @test pc.time[1] == DateTime("2026-01-09T06:14:14")
+    @test pc.interval[1] ≈ 30u"s"  rtol=1e-6
+    # two tones per band, 95 MHz apart, the same all session and for both polarizations
+    @test allequal(pc.freq_1) && pc.freq_1 == pc.freq_2
+    @test pc.freq_1[1] ≈ [15129 15257 15385 15513; 15224 15352 15480 15608]u"MHz"
+    @test pc.freq_1[1][:, 1] .+ (0:3)' .* 128u"MHz" ≈ pc.freq_1[1]
+    @test pc.pcal_1[1][1, 1] === -0.0025232236f0 - 0.00016750582f0im
+    # DiFX 2.9 relabels every band upper-sideband (DiFX ≥ 2.2 never writes SIDEBAND = -1), so the
+    # tones take the fast path: no classification, values and frequencies verbatim from disk
+    @test all(fw -> fw.sideband == 1, uv.freq_windows)
+    @test VLBIFiles._corrvers(uv) == "DIFX-2.9.0" && VLBIFiles._difx_version("DIFX-2.9.0") ≥ v"2.1"
+    @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, "DIFX-2.9.0", "PC_FREQ_1") === nothing
+    FITS(p) do f
+        hdu = f["PHASE-CAL"]
+        fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+        @test all((1, 2, 5000, length(pc))) do k
+            ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 4) &&
+                pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4))
         end
-        # CABLE_CAL is sampled once per scan; difx2fits NaNs the last record of each scan
-        @test pc.cable_cal[1] ≈ 1.3554585e-9u"s"  rtol=1e-6
-        @test count(ismissing, pc.cable_cal) == 3298
-        @test !any(x -> !ismissing(x) && isnan(ustrip(x)), pc.cable_cal)
-
-        ts = system_temperature(uv)
-        @test length(ts) == 15909
-        @test ts.time[1] == DateTime("2026-01-09T06:14:18")
-        @test ts.tsys_1[1] ≈ [58.85, 54.29, 59.77, 75.33]u"K"  rtol=1e-6
-        @test ts.tsys_2[1] ≈ [58.39, 53.90, 57.63, 69.68]u"K"  rtol=1e-6
-
-        gc = gain_curve(uv)
-        @test length(gc) == 10
-        @test gc.dpfu_1[1][1] ≈ 0.112u"K/Jy"  rtol=1e-6
-        @test gc.dpfu_2[1][1] ≈ 0.108u"K/Jy"  rtol=1e-6
-        @test gc.gain_1[1][:, 1] ≈ [1.0, -0.0005401, 0, 0, 0, 0]  rtol=1e-6
-        @test gc.gain_1[9][:, 1] ≈ [1.0, -0.0001604, 0, 0, 0, 0]  rtol=1e-6
-
-        w = weather(uv)
-        @test length(w) == 2858
-        @test w.time[1] == DateTime("2026-01-09T06:10:58.454")
-        @test w[1].temperature == -0.8f0u"°C" && w[1].pressure == 991.7f0u"mbar" && w[1].dewpoint == -3.2f0u"°C"
-        @test w[1].wind_velocity == 0.9f0u"m/s" && w[1].precipitation == 0u"cm"
-        # MK (antenna 6) has no working met sensors — the all-zero records are kept as they are
-        @test count(==(6), w.antenna_no) == 239
-        @test all(iszero, w.pressure[w.antenna_no .== 6])
-
-        fl = flags(uv)
-        @test length(fl) == 12977
-        @test fl[1] == (antenna_no = 1, source_rawid = 0,
-            timerange = VLBIFiles.ClosedInterval(DateTime("2026-01-09T06:16:57.359"), DateTime("2026-01-09T06:17:08.246")),
-            reason = "Antenna elevation error")
-        @test map(r -> count(==(r), fl.reason), ["Antenna azimith error", "Antenna elevation error",
-                "Subref rotation error", "Subref focus error", "Ellipsoid posn error",
-                "Syn 1 out of lock (L404)", "Syn 2 out of lock (L404)"]) == [5351, 5048, 2365, 207, 2, 2, 2]
-        @test all(r -> minimum(r.timerange) ≤ maximum(r.timerange), fl)
-        # the BR synthesiser unlock, the one hardware event of the session
-        syn = filter(r -> startswith(r.reason, "Syn"), fl)
-        @test all(r -> r.antenna_no == 1, syn)
-        @test count(r -> r.timerange == VLBIFiles.ClosedInterval(DateTime("2026-01-09T19:25:20.065"), DateTime("2026-01-09T19:30:17.020")), syn) == 2
     end
+    # CABLE_CAL is sampled once per scan; difx2fits NaNs the last record of each scan
+    @test pc.cable_cal[1] ≈ 1.3554585e-9u"s"  rtol=1e-6
+    @test count(ismissing, pc.cable_cal) == 3298
+    @test !any(x -> !ismissing(x) && isnan(ustrip(x)), pc.cable_cal)
+
+    ts = system_temperature(uv)
+    @test length(ts) == 15909
+    @test ts.time[1] == DateTime("2026-01-09T06:14:18")
+    @test ts.tsys_1[1] ≈ [58.85, 54.29, 59.77, 75.33]u"K"  rtol=1e-6
+    @test ts.tsys_2[1] ≈ [58.39, 53.90, 57.63, 69.68]u"K"  rtol=1e-6
+
+    gc = gain_curve(uv)
+    @test length(gc) == 10
+    @test gc.dpfu_1[1][1] ≈ 0.112u"K/Jy"  rtol=1e-6
+    @test gc.dpfu_2[1][1] ≈ 0.108u"K/Jy"  rtol=1e-6
+    @test gc.gain_1[1][:, 1] ≈ [1.0, -0.0005401, 0, 0, 0, 0]  rtol=1e-6
+    @test gc.gain_1[9][:, 1] ≈ [1.0, -0.0001604, 0, 0, 0, 0]  rtol=1e-6
+
+    w = weather(uv)
+    @test length(w) == 2858
+    @test w.time[1] == DateTime("2026-01-09T06:10:58.454")
+    @test w[1].temperature == -0.8f0u"°C" && w[1].pressure == 991.7f0u"mbar" && w[1].dewpoint == -3.2f0u"°C"
+    @test w[1].wind_velocity == 0.9f0u"m/s" && w[1].precipitation == 0u"cm"
+    # MK (antenna 6) has no working met sensors — the all-zero records are kept as they are
+    @test count(==(6), w.antenna_no) == 239
+    @test all(iszero, w.pressure[w.antenna_no .== 6])
+
+    fl = flags(uv)
+    @test length(fl) == 12977
+    @test fl[1] == (antenna_no = 1, source_rawid = 0,
+        timerange = VLBIFiles.ClosedInterval(DateTime("2026-01-09T06:16:57.359"), DateTime("2026-01-09T06:17:08.246")),
+        reason = "Antenna elevation error")
+    @test map(r -> count(==(r), fl.reason), ["Antenna azimith error", "Antenna elevation error",
+            "Subref rotation error", "Subref focus error", "Ellipsoid posn error",
+            "Syn 1 out of lock (L404)", "Syn 2 out of lock (L404)"]) == [5351, 5048, 2365, 207, 2, 2, 2]
+    @test all(r -> minimum(r.timerange) ≤ maximum(r.timerange), fl)
+    # the BR synthesiser unlock, the one hardware event of the session
+    syn = filter(r -> startswith(r.reason, "Syn"), fl)
+    @test all(r -> r.antenna_no == 1, syn)
+    @test count(r -> r.timerange == VLBIFiles.ClosedInterval(DateTime("2026-01-09T19:25:20.065"), DateTime("2026-01-09T19:30:17.020")), syn) == 2
 end
 
 @testitem "NO_POL (unit)" begin
@@ -2278,26 +2270,22 @@ end
     end
 end
 
-@testitem "FITS-IDI LBA file, no PHASE-CAL table (V389B)" tags=[:external_data, :local_bigdata] begin
+@testitem "FITS-IDI LBA file, no PHASE-CAL table (V389B)" tags=[:external_data] setup=[TestData] begin
     using Dates, Unitful
 
     # DiFX 1.5.4 with a lower-sideband band, but no PHASE-CAL table at all: nothing to classify, and
     # the missing-table error is the same as it ever was. Its UV_DATA LSB band is all zeros, so only
     # the metadata is worth asserting here.
-    p = "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/misc/lba/V389B.0.FITS"
-    if !isfile(p)
-        @info "Skipping V389B test, file not found: $p"
-    else
-        uv = VLBI.load(VLBI.UVData, p)
-        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, -1]
-        @test map(fw -> fw.freq, uv.freq_windows) == Float32[1.368e9, 1.432e9]u"Hz"
-        # difx2fits of that era spelled the version 'DiFX-1.5.4' — the parser must still place it
-        # below the DiFX 2.1 fixes, which is what makes a PHASE-CAL band of such a file `:values`
-        @test VLBIFiles._corrvers(uv) == "DiFX-1.5.4"
-        @test VLBIFiles._difx_version(VLBIFiles._corrvers(uv)) == v"1.5.4" < v"2.1"
-        @test_throws "No PHASE-CAL table" phase_cal(uv)
-        @test length(interferometer_model(uv)) > 0    # the tables it does have still read
-    end
+    p = testdata("misc/V389B.0.excerpt.FITS")
+    uv = VLBI.load(VLBI.UVData, p)
+    @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, -1]
+    @test map(fw -> fw.freq, uv.freq_windows) == Float32[1.368e9, 1.432e9]u"Hz"
+    # difx2fits of that era spelled the version 'DiFX-1.5.4' — the parser must still place it
+    # below the DiFX 2.1 fixes, which is what makes a PHASE-CAL band of such a file `:values`
+    @test VLBIFiles._corrvers(uv) == "DiFX-1.5.4"
+    @test VLBIFiles._difx_version(VLBIFiles._corrvers(uv)) == v"1.5.4" < v"2.1"
+    @test_throws "No PHASE-CAL table" phase_cal(uv)
+    @test length(interferometer_model(uv)) > 0    # the tables it does have still read
 end
 
 @testitem "UVFITS FQ sign conventions (real files)" tags=[:external_data] setup=[TestData] begin
