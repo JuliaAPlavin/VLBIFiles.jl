@@ -370,6 +370,15 @@ silently negate the band-centre phase of every LSB band. fourfit gates the same 
 way, on the writer rather than on the data (`pcal_interp.c` conjugates a lower-sideband tone only for
 `idate > 2012124`, i.e. files younger than the DiFX 2.1 release).
 
+A band with a **single tone** is the one ascending case that is not refused when the writer is
+unknown: one tone is no ordering at all, so the classic convention's descending `PC_FREQ` can never
+show up in such a band and no file of that shape — nor any statistic computed on it, there being
+neither a tone pair to take a delay from nor a comb to correlate — can pin its phase sense. Refusing
+it would refuse a whole class of files (every hardware-correlator LSB table with one tone per band,
+e.g. bw089) for a question they can never answer, so the values are returned exactly as they are on
+disk (`:none`) and the undetermined bands are named in a warning. Their band-centre phase may be
+conjugated with respect to the multi-tone bands around them; nothing in the file says.
+
 Two more cases are hard errors:
 
 - a band whose `PC_FREQ` is neither strictly ascending nor strictly descending, or that is not
@@ -390,7 +399,8 @@ function _tone_sideband_ops(lsb, freqs, corrvers, what)
     lsb === nothing && return nothing
     isempty(freqs) && return nothing         # no rows to transform, hence nothing to classify
     version = _difx_version(corrvers)
-    map(enumerate(lsb)) do (b, is_lsb)
+    undetermined = Int[]
+    ops = map(enumerate(lsb)) do (b, is_lsb)
         is_lsb || return :none
         orders = unique(_tone_order(m[:, b]) for m in freqs)
         order = length(orders) == 1 ? only(orders) : :inconsistent
@@ -405,6 +415,9 @@ function _tone_sideband_ops(lsb, freqs, corrvers, what)
             :both                            # classic convention, per AIPS PCCOR
         elseif version === nothing && _is_difx_ra(corrvers)
             :values                          # the RadioAstron fork: pre-2.1 difx2fits, see above
+        elseif version === nothing && size(first(freqs), 1) == 1
+            push!(undetermined, b)           # one tone: nothing can pin the convention, see above
+            :none
         elseif version === nothing
             says = corrvers === nothing ? "no CORRVERS HISTORY card in the primary header" :
                                           "CORRVERS = $corrvers names no release"
@@ -425,6 +438,12 @@ function _tone_sideband_ops(lsb, freqs, corrvers, what)
                   "axis would pair the tones with the wrong frequencies")
         op
     end
+    isempty(undetermined) ||
+        @warn("$what: lower-sideband bands with a single tone are returned untransformed — with one " *
+              "tone per band the writer's phase convention is undetermined and unknowable, and the " *
+              "band-centre phase of these bands may be conjugated with respect to the others",
+              bands=undetermined, corrvers)
+    ops
 end
 
 # `:ascending` / `:descending` / `:unordered` for one band's tone frequencies, over the populated

@@ -1914,6 +1914,15 @@ end
     @test ops([false, true], asc, "DIFX-RA") == [:none, :values]
     @test ops([false, true], desc, "DiFX-ra") == [:none, :both]   # its ordering still decides first
 
+    # a band with a SINGLE tone has no ordering to read at all: the classic convention's descending
+    # PC_FREQ can never show up in it, so no file of that shape can pin the phase sense — such a band
+    # is returned untransformed, loudly, rather than refused for a version it could never be told by
+    one = [SMatrix{1,2,Float64}(1.0e9, 2.0e9)]
+    @test (@test_warn "single tone" ops([false, true], one, nothing)) == [:none, :none]
+    @test (@test_warn "single tone" ops([false, true], one, "DIFX-trunk")) == [:none, :none]
+    @test ops([false, true], one, "DIFX-2.0.1") == [:none, :values]   # a writer that IS named decides
+    @test ops([false, true], one, "DIFX-2.8.1") == [:none, :none]
+
     # ...and an ascending band whose writer is unknown is a hard error, not a coin flip
     @test_throws "does not identify its correlator version" ops([false, true], asc, nothing)
     @test_throws "no CORRVERS HISTORY card" ops([false, true], asc, nothing)
@@ -2125,6 +2134,42 @@ end
         @test allequal(sign.(delays))
         @test all(d -> 35 < abs(d) < 85, delays)
         @test 50 < abs(median(delays)) < 60
+    end
+end
+
+@testitem "PHASE-CAL single-tone lower-sideband bands (bw089)" begin
+    using Unitful, StaticArrays
+    using VLBIFiles.FITSIO: FITS
+
+    # VLBA hardware correlator (FXCORVER 4.22, no CORRVERS card) with lower-sideband bands and a
+    # PHASE-CAL table of ONE tone per band. With one tone there is no tone order to read, so AIPS
+    # PCCOR's descending-PC_FREQ detector can physically never fire and nothing in the file — nor in
+    # any file of this shape — can pin the phase sense. The values are returned as they are on disk,
+    # with a warning saying so, instead of the version error a one-tone file could never answer.
+    p = get(ENV, "VLBIFILES_TEST_BW089",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/astrogeo/2008_05_04_bw089_03.fits")
+    if !isfile(p)
+        @info "Skipping bw089 single-tone PHASE-CAL test, file not found: $p"
+    else
+        uv = VLBI.load(VLBI.UVData, p)
+        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1]
+        @test VLBIFiles._corrvers(uv) === nothing
+        pc = @test_warn "single tone" phase_cal(uv)
+        @test length(pc) == 9                       # 9 antennas x 1 record
+        @test eltype(pc.pcal_1) == SMatrix{1,4,ComplexF32,4}
+        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, nothing, "PC_FREQ_1") ==
+              [:none, :none, :none, :none]
+        FITS(p) do f
+            hdu = f["PHASE-CAL"]
+            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+            fq2, re2, im2 = read(hdu, "PC_FREQ_2"), read(hdu, "PC_REAL_2"), read(hdu, "PC_IMAG_2")
+            @test all(1:length(pc)) do k         # every value verbatim, LSB bands included
+                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 1, 4) &&
+                    ustrip.(u"Hz", pc.freq_2[k]) == reshape(fq2[:, k], 1, 4) &&
+                    pc.pcal_1[k] == complex.(reshape(re[:, k], 1, 4), reshape(im[:, k], 1, 4)) &&
+                    pc.pcal_2[k] == complex.(reshape(re2[:, k], 1, 4), reshape(im2[:, k], 1, 4))
+            end
+        end
     end
 end
 
