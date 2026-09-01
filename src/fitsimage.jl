@@ -76,7 +76,25 @@ InterferometricModels.Beam(fh::FITSHeader) = Beam(EllipticGaussian,
 
 frequency(fi::FitsImage) = axis_val(fi.header, "FREQ") * u"Hz" |> u"GHz"
 
-ICRSCoords(fi::FitsImage) = ICRSCoords(fi.header["OBSRA"] * u"°", fi.header["OBSDEC"] * u"°")
+"""
+    ICRSCoords(fi::FitsImage; mode=:OBS)
+
+Return coordinates associated with a FITS image. `mode=:OBS` returns the
+observation pointing from `OBSRA`/`OBSDEC` and is the default for backwards
+compatibility. `mode=:CRVAL` returns the image WCS reference coordinate from
+the `CRVAL` cards of its RA and Dec axes.
+"""
+function ICRSCoords(fi::FitsImage; mode=:OBS)
+    ra_deg, dec_deg = if mode === :OBS
+        (fi.header["OBSRA"], fi.header["OBSDEC"])
+    elseif mode === :CRVAL
+        (axis_dict(fi.header, r"RA-+SIN")["CRVAL"],
+         axis_dict(fi.header, r"DEC-+SIN")["CRVAL"])
+    else
+        throw(ArgumentError("invalid FitsImage coordinate mode $(repr(mode)); expected :OBS or :CRVAL"))
+    end
+    return ICRSCoords(ra_deg * u"°", dec_deg * u"°")
+end
 
 
 function prepare_header(image::KeyedArray{<:Any,2}; unit::String="JY/PIXEL", freq::Union{Real,Nothing}=nothing)

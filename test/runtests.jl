@@ -125,7 +125,13 @@ end
     @test axiskeys(KA, :ra) isa AbstractRange
     @test axiskeys(KA, :dec) isa AbstractRange
     
-    @test ICRSCoords(img) ≈ ICRSCoords(0.0775|>deg2rad, 2.80333333333|>deg2rad)
+    obs_coords = ICRSCoords(0.0775 |> deg2rad, 2.80333333333 |> deg2rad)
+    crval_coords = ICRSCoords(0.0803432 |> deg2rad, 2.804080358333 |> deg2rad)
+    @test ICRSCoords(img) ≈ obs_coords
+    @test ICRSCoords(img; mode=:OBS) ≈ obs_coords
+    @test ICRSCoords(img; mode=:CRVAL) ≈ crval_coords
+    @test ICRSCoords(img; mode=:CRVAL) ≉ ICRSCoords(img; mode=:OBS)
+    @test_throws "expected :OBS or :CRVAL" ICRSCoords(img; mode=:invalid)
 end
 
 @testitem "img save" begin
