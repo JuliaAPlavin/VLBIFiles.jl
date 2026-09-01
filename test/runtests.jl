@@ -997,8 +997,15 @@ end
     @test haskey(named_axiskeys(raw.FLUX[1]), :BAND)      # normalized from 'IF'
     @test length(named_axiskeys(raw.FLUX[1]).BAND) == 8
 
+    # Obit leaves every UV_DATA.SOURCE at zero, outside the SOURCE catalogue: the raw ids stay
+    # available, the names are nothing, and the narrow table still reads.
+    wt = @test_logs (:warn, r"source ids absent from the source catalogue") match_mode=:any VLBIFiles.uvtable_wide(uv)
+    @test all(isnothing, wt.source)
+    @test unique(wt.source_id) == [0]
+    tbl = @test_logs (:warn, r"source ids absent from the source catalogue") match_mode=:any uvtable(uv)
+    @test length(tbl) == 5_406_048
+
     # full pipeline: wide table -> per-baseline 2x2 coherency, 8 channels
-    wt = VLBIFiles.uvtable_wide(uv)
     @test size(wt.visibility[1]) == (4, 8)               # (stokes, freq)
     V = VLBIFiles.coherencymatrices(wt.visibility)
     @test eltype(V) <: AbstractVector{<:StaticArrays.SMatrix{2,2}}
@@ -1785,8 +1792,8 @@ end
     @test_throws "per-source frequency offsets are not supported" ok((; FREQOFF = [[0.0, 2e3]]))
 
     srcs = VLBIFiles.Dictionaries.dictionary([1 => (; name = :A), 3 => (; name = :B)])
-    @test VLBIFiles._row_sources(srcs, [3, 1, 3], uv) == [:B, :A, :B]
-    @test_throws "source id 2, absent" VLBIFiles._row_sources(srcs, [1, 2], uv)
+    @test (@test_logs VLBIFiles._row_sources(srcs, [3, 1, 3], uv)) == [:B, :A, :B]
+    @test (@test_logs (:warn, r"source ids absent from the source catalogue") VLBIFiles._row_sources(srcs, [1, 2, 2], uv)) == [:A, nothing, nothing]
 end
 
 @testitem "FITS-IDI subnormal FREQOFF" tags=[:external_data] setup=[TestData] begin

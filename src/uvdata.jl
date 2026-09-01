@@ -292,7 +292,7 @@ end
 
 function uvtable(uv::UVData)
     wt = uvtable_wide(uv)
-    allequal(wt.source) ||
+    allequal(wt.source_id) ||
         @warn "narrow uvtable drops source identity; use uvtable_wide for multi-source files" path=uv.path
     stk = uv.header.stokes
     nch = uniqueonly(fw.nchan for fw in uv.freq_windows)
@@ -322,7 +322,8 @@ end
 
 The file's visibility records, one row each, with the record's (stokes, channel) matrices kept wide:
 `baseline`, `datetime`, `uvw`, `source` (name as a `Symbol`), `source_id` (raw FITS id), `visibility`,
-`weight`, and `int_time` when the file has `INTTIM`. The matrices are lazy views into the mmapped data,
+`weight`, and `int_time` when the file has `INTTIM`. `source` is `nothing`, with a warning, in rows whose
+`source_id` is absent from the file's source catalogue. The matrices are lazy views into the mmapped data,
 keyed by `stokes` and by `freq`: one frequency per channel, bands in `uv.freq_windows` order and channels
 in file order, so a lower-sideband band descends (unlike AIPS FITLD, which reverses it); sort by `freq`
 where monotone frequencies are needed. FITS-IDI values are put on the `V = ∫ I(x)e^{+2πiu·x}` convention;
@@ -407,9 +408,11 @@ function _assert_negligible_freqoff(rows, uv)
     return nothing
 end
 
-# Each row's source name, through the catalogue.
-_row_sources(srcs, ids, uv) = map(ids) do id
-    @something(get(srcs, id, nothing), error("rows use source id $id, absent from the source catalogue of $(uv.path)")).name
+# Each row's source name, through the catalogue; `nothing` for ids absent from it, as Obit writes.
+function _row_sources(srcs, ids, uv)
+    unresolved = filter(id -> !haskey(srcs, id), unique(ids))
+    isempty(unresolved) || @warn "source ids absent from the source catalogue; their source is nothing" unresolved path=uv.path
+    map(id -> haskey(srcs, id) ? srcs[id].name : nothing, ids)
 end
 
 _decode_uvw(cols) = (k = uvw_keys(keys(cols));
