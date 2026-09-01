@@ -19,7 +19,7 @@ _reference_date(hdr::FITSHeader) = parse_fits_date(hdr["RDATE"])
 function _idi_table(uv::UVData, extname::AbstractString)
     FITS(uv.path) do fits
         haskey(fits, extname) || error("No $extname table in $(uv.path)")
-        hdu = fits[extname]
+        hdu = unique_hdu(fits, extname)
         tbl = StructArrays.fromtable(hdu)
         # rows of different FREQIDs would be silently mixed by the per-table readers, which drop the column
         hasproperty(tbl, :FREQID) && !allequal(tbl.FREQID) &&
@@ -88,7 +88,7 @@ high-frequency end for a lower-sideband one (whose channels descend in sky frequ
 """
 function band_frequencies(uv::UVData)
     FITS(uv.path) do fits
-        hdu = fits[haskey(fits, "FREQUENCY") ? "FREQUENCY" : "AIPS FQ"]
+        hdu = unique_hdu(fits, haskey(fits, "FREQUENCY") ? "FREQUENCY" : "AIPS FQ")
         tbl = StructArrays.fromtable(hdu)
         length(tbl) == 1 || error("$(length(tbl)) rows in the frequency table: multi-FREQID files not supported")
         row = only(tbl)

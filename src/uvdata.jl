@@ -377,7 +377,7 @@ end
 _sources_uvfits(uv::UVData) = dictionary([1 => (; name = uv.header.object, coords = ICRSCoords(uv.header))])
 
 function _sources_fitsidi(fits)
-    rows = StructArrays.fromtable(fits["SOURCE"])
+    rows = StructArrays.fromtable(unique_hdu(fits, "SOURCE"))
     dictionary(Int(@oget r.SOURCE_ID r.var"ID_NO.") =>
                (name = String(strip(r.SOURCE)), coords = ICRSCoords(r.RAEPO * u"°", r.DECEPO * u"°"))
                for r in rows)
@@ -458,7 +458,7 @@ _sideband_imsign(freq_windows) =
 
 function _widetable_fitsidi(uv, fits)
     length(unique(fw.freqid for fw in uv.freq_windows)) == 1 || error("multi-FREQID files not supported")
-    hdu  = fits["UV_DATA"]
+    hdu  = unique_hdu(fits, "UV_DATA")
     fh   = read_header(hdu)
     cols = lazycolumntable(hdu)                             # L0: FLUX/WEIGHT are faithful N-D KeyedArray columns
     _assert_uvw_seconds(fh, uvw_keys(keys(cols)))
@@ -535,16 +535,17 @@ function load(::Type{UVData}, path)
     fits = FITS(path)
     header = let
         fh = if haskey(fits, "UV_DATA")
-            read_header(fits["UV_DATA"])  # fits idi
+            read_header(unique_hdu(fits, "UV_DATA"))  # fits idi
         elseif haskey(fits, "AIPS UV")
-            read_header(fits["AIPS UV"])  # VLA uvfits?.. don't really work
+            read_header(unique_hdu(fits, "AIPS UV"))  # VLA uvfits?.. don't really work
         else
             read_header(fits[1])  # uvfits
         end
         UVHeader(fh)
     end
     freq_crpix = get(axis_dict(header.fits, "FREQ"), "CRPIX", 1.0)
-    fq_table = @oget fits["AIPS FQ"] fits["FREQUENCY"] nothing
+    fq_table = haskey(fits, "AIPS FQ") ? unique_hdu(fits, "AIPS FQ") :
+               haskey(fits, "FREQUENCY") ? unique_hdu(fits, "FREQUENCY") : nothing
     freq_windows = if fq_table !== nothing
         read_freqs(header, fq_table; crpix=freq_crpix)
     else
@@ -563,7 +564,7 @@ function load(::Type{UVData}, path)
         )]
     end
     # POLAA/POLAB in the ANTENNA HDU are E(nband) per FITS-IDI v3; AntArray's `first` picks the band-1 entry.
-    antenna_table = haskey(fits, "ANTENNA") ? (fits["ANTENNA"] |> StructArrays.fromtable) : nothing
+    antenna_table = haskey(fits, "ANTENNA") ? (unique_hdu(fits, "ANTENNA") |> StructArrays.fromtable) : nothing
     ant_arrays = AntArray[]
     for i in Iterators.countfrom(1)
         hdu = try

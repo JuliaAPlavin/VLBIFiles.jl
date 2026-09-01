@@ -2324,6 +2324,28 @@ end
     end
 end
 
+@testitem "duplicated table names (e-MERLIN)" begin
+    # `fits[extname]` answers with the FIRST HDU of that name and says nothing about the others, so a
+    # file that repeats a table name is read as its first copy alone. Real files do repeat one: this
+    # e-MERLIN FITS-IDI holds TWO UV_DATA HDUs of 63 rows each, i.e. half the visibilities would go
+    # missing silently. Every named-table lookup refuses such a file instead.
+    p = get(ENV, "VLBIFILES_TEST_EMERLIN",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/misc/emerlin_multiuv.IDI1")
+    if !isfile(p)
+        @info "Skipping duplicated table name test, file not found: $p"
+    else
+        @test_throws "UV_DATA" VLBI.load(VLBI.UVData, p)
+        @test_throws "2 HDUs" VLBI.load(VLBI.UVData, p)
+    end
+
+    # ...and a file with one HDU per table name reads exactly as before
+    cd(dirname(@__FILE__))
+    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
+    uv = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
+    @test length(VLBIFiles.uvtable_wide(uv)) == 1000
+    @test length(system_temperature(uv)) == 398
+end
+
 @testitem "_" begin
     import Aqua
     Aqua.test_all(VLBIFiles; ambiguities=false, piracies=false)

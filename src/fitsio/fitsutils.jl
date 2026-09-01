@@ -5,6 +5,22 @@ function name(hdu::FITSIO.HDU)
     return fits_try_read_extname(hdu.fitsfile)
 end
 
+# The single door to a table this package reads by name. `fits[extname]` answers with the FIRST HDU of
+# that name and says nothing about the others, so a file that repeats a table name is read as its first
+# copy alone: the e-MERLIN FITS-IDI writer emits one UV_DATA HDU per pointing (`emerlin_multiuv.IDI1`
+# has two of 63 rows) and Obit's ASDM converter five (10+20+30+40+50 rows), and reading the first would
+# drop the rest of the visibilities without a word. Refusing such a file is the only honest answer here:
+# which copy the file means is not a reader's decision, and the tables are not concatenable in general
+# (they carry their own headers). The multi-HDU tables Memo 114 does define — ARRAY_GEOMETRY and its
+# AIPS AN twin, one per array — are read by (name, index) instead and never come through here.
+function unique_hdu(fits::FITS, extname::AbstractString)
+    n = count(i -> name(fits[i]) == extname, 1:length(fits))
+    n ≤ 1 ||
+        error("$n HDUs are named $extname in $(fits.filename): a duplicated table name cannot be " *
+              "resolved to one table, and reading the first would silently drop the rest")
+    fits[extname]
+end
+
 # Only the first MAXIS (bintable/FITS-IDI) or NAXIS (image/uvfits) axes are regular; any stray CTYPE
 # card beyond that count is not an axis. Memo 114 §4.1.1. E.g., Obit writes a degenerate blank CTYPE7 past MAXIS=6.
 function axis_types(fh::FITSHeader)
