@@ -2244,34 +2244,45 @@ end
     end
 end
 
-@testitem "PHASE-CAL all-upper-sideband fast path (BL286BC)" tags=[:external_data, :local_bigdata] begin
+@testitem "PHASE-CAL all-upper-sideband fast path (BD152IE)" tags=[:external_data] setup=[TestData] begin
     using Dates, Unitful, StaticArrays
     using VLBIFiles.FITSIO: FITS
 
-    # DiFX 2.8.1, i.e. the era that never writes SIDEBAND = -1: nothing is classified, nothing moves.
-    p = "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/tracks/BL286BC/VLBA_BL286BC_bl286bc_BIN0_SRC0_0_240220T165900.idifits"
-    if !isfile(p)
-        @info "Skipping BL286BC PHASE-CAL fast-path test, file not found: $p"
-    else
-        uv = VLBI.load(VLBI.UVData, p)
-        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, 1, 1, 1]
-        @test VLBIFiles._corrvers(uv) == "DIFX-2.8.1"
-        pc = phase_cal(uv)
-        @test length(pc) == 15995
-        @test eltype(pc.pcal_1) == SMatrix{2,4,ComplexF32,8}
-        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, "DIFX-2.8.1", "PC_FREQ_1") === nothing
-        FITS(p) do f
-            hdu = f["PHASE-CAL"]
-            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
-            fq2, re2, im2 = read(hdu, "PC_FREQ_2"), read(hdu, "PC_REAL_2"), read(hdu, "PC_IMAG_2")
-            @test all((1, 2, 8000, length(pc))) do k
-                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 4) &&
-                    ustrip.(u"Hz", pc.freq_2[k]) == reshape(fq2[:, k], 2, 4) &&
-                    pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4)) &&
-                    pc.pcal_2[k] == complex.(reshape(re2[:, k], 2, 4), reshape(im2[:, k], 2, 4))
-            end
+    # DIFX-2.1 is the first release carrying the 2012-05 sideband fixes, and it already labels every
+    # band upper-sideband: nothing is classified, nothing moves, both polarizations come off disk
+    # exactly as they are stored.
+    p = testdata("astrogeo/VLBA_BD152IE_gatedie_BIN0_SRC0_0_121231T205433.excerpt.idifits")
+    uv = VLBI.load(VLBI.UVData, p)
+    @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, 1, 1, 1]
+    @test VLBIFiles._corrvers(uv) == "DIFX-2.1" && VLBIFiles._difx_version("DIFX-2.1") ≥ v"2.1"
+    pc = phase_cal(uv)
+    @test length(pc) == 599
+    @test pc.time[1] == DateTime("2012-12-13T12:44:38.996")
+    @test eltype(pc.pcal_1) == SMatrix{2,4,ComplexF32,8} && eltype(pc.pcal_2) == SMatrix{2,4,ComplexF32,8}
+    @test VLBIFiles._lsb_bands(uv, 4) === nothing
+    @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, "DIFX-2.1", "PC_FREQ_1") === nothing
+    FITS(p) do f
+        hdu = f["PHASE-CAL"]
+        fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+        fq2, re2, im2 = read(hdu, "PC_FREQ_2"), read(hdu, "PC_REAL_2"), read(hdu, "PC_IMAG_2")
+        @test all((1, 2, 300, length(pc))) do k
+            ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 4) &&
+                ustrip.(u"Hz", pc.freq_2[k]) == reshape(fq2[:, k], 2, 4) &&
+                pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4)) &&
+                pc.pcal_2[k] == complex.(reshape(re2[:, k], 2, 4), reshape(im2[:, k], 2, 4))
         end
     end
+
+    # difx2fits writes one ANTENNA block per correlator job: 50 rows here, 10 antennas over 5 jobs.
+    # The blocks agree on everything `AntArray` takes from them (src/uvdata.jl), so they collapse to
+    # one antenna each instead of erroring on a time-dependent antenna.
+    FITS(p) do f
+        @test length(read(f["ANTENNA"], "ANNAME")) == 50
+    end
+    ants = only(uv.ant_arrays).antennas
+    @test length(ants) == 10 && sort(collect(keys(ants))) == 1:10
+    @test all(a -> a.poltypes == (:R, :L), ants)
+    @test all(a -> a.feed_offsets == (0.0, 0.0), ants)
 end
 
 @testitem "FITS-IDI LBA file, no PHASE-CAL table (V389B)" tags=[:external_data] setup=[TestData] begin
