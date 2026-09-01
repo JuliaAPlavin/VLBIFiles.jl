@@ -5,16 +5,26 @@ using NamedDims: NamedDimsArray
 # so re/im read by name: block[COMPLEX=1] / block[COMPLEX=2]. reshape of an mmap-backed vector is a
 # zero-copy ReshapedArray; NamedDimsArray adds only compile-time dim names (no runtime cost, verified
 # 0-alloc and identical speed to positional indexing); both throw if the length isn't n_complex·n_stokes·n_chan.
+#
+# `imsign` is the per-channel sign of the imaginary part: `nothing` (the file's values verbatim) or a
+# vector of ±1, `-1` meaning "conjugate this channel". It is how the lower-sideband convention is
+# resolved at read time — see `_sideband_imsign` in uvdata.jl. `nothing` is a distinct type, so an
+# all-upper-sideband file compiles to exactly the code it did before this field existed.
 const _BLOCK_AXES = (:COMPLEX, :stokes, :channel)
-struct FitsVMatrix{T,P} <: AbstractMatrix{Complex{T}}
+struct FitsVMatrix{T,P,S} <: AbstractMatrix{Complex{T}}
     block::P
+    imsign::S
 end
-FitsVMatrix(flat::AbstractArray, n_complex, n_stokes, n_chan) =
-    FitsVMatrix(NamedDimsArray(reshape(flat, n_complex, n_stokes, n_chan), _BLOCK_AXES))
-FitsVMatrix(block::AbstractArray{T,3}) where T = FitsVMatrix{T,typeof(block)}(block)
+FitsVMatrix(flat::AbstractArray, n_complex, n_stokes, n_chan, imsign=nothing) =
+    FitsVMatrix(NamedDimsArray(reshape(flat, n_complex, n_stokes, n_chan), _BLOCK_AXES), imsign)
+FitsVMatrix(block::AbstractArray{T,3}, imsign=nothing) where T = FitsVMatrix{T,typeof(block),typeof(imsign)}(block, imsign)
 Base.size(v::FitsVMatrix) = (size(v.block, :stokes), size(v.block, :channel))
 Base.@propagate_inbounds Base.getindex(v::FitsVMatrix, s::Int, k::Int) =
-    complex(v.block[COMPLEX=1, stokes=s, channel=k], v.block[COMPLEX=2, stokes=s, channel=k])
+    complex(v.block[COMPLEX=1, stokes=s, channel=k], _im(v, s, k))
+Base.@propagate_inbounds _im(v::FitsVMatrix{T,P,Nothing}, s::Int, k::Int) where {T,P} =
+    v.block[COMPLEX=2, stokes=s, channel=k]
+Base.@propagate_inbounds _im(v::FitsVMatrix, s::Int, k::Int) =
+    v.imsign[k] * v.block[COMPLEX=2, stokes=s, channel=k]
 
 # Embedded weight (COMPLEX axis size 3, used by UVFITS and FITS-IDI alike): the 3rd COMPLEX entry of
 # the named (COMPLEX, stokes, channel) block — one weight per (stokes, channel). Same _BLOCK_AXES as

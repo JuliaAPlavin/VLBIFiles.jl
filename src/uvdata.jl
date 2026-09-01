@@ -359,8 +359,32 @@ end
 # `keyless_unname` hands FitsVMatrix the raw block so it can reshape COMPLEX/stokes/(FREQ×BAND) into its
 # named (COMPLEX,stokes,channel) view (re/im combined on access). The stokes axis carries over from `nd`
 # (same values); only `freq` is supplied fresh — the authoritative per-channel axis from freq_windows.
-_viscell(nd, nc, ns, nt, frq) =
-    KeyedArray(FitsVMatrix(keyless_unname(nd), nc, ns, nt); stokes=axiskeys(nd, :STOKES), freq=frq)
+# `imsign` resolves the sideband convention of the values, alongside that of the axis (`_sideband_imsign`).
+_viscell(nd, nc, ns, nt, frq, imsign=nothing) =
+    KeyedArray(FitsVMatrix(keyless_unname(nd), nc, ns, nt, imsign); stokes=axiskeys(nd, :STOKES), freq=frq)
+
+"""
+    _sideband_imsign(freq_windows) -> nothing, or a per-channel vector of ±1
+
+The per-channel conjugation the FITS-IDI lower-sideband convention needs, `nothing` when the file has
+none (all-upper-sideband files then read byte for byte as they did before this existed).
+
+A correlator writes an LSB band as its BASEBAND cross-spectrum, whose channel axis runs DOWN in sky
+frequency. Two things follow, and a reader owes the data **both**: the channel axis maps to descending
+sky frequencies (`frequencies(::FrequencyWindow)` does that, via `cdelt = sideband·width/nchan`), and
+the values are the complex conjugates of the sky-frequency visibilities — reversing a spectrum's
+frequency axis conjugates its correlation. Doing only the first leaves a physical station delay with
+opposite signs on the two sidebands: on BL178AC (VLBA 15 GHz, 8 IFs alternating LSB/USB) the per-IF
+delay of KP–LA read +82…+106 ns on the four USB IFs and −90…−108 ns on the four LSB ones, and a
+whole-band delay search saw a twin peak at 77–99 % of the true one.
+
+The sign is applied to the imaginary part per channel, so weights (real) and flags (whole-antenna time
+ranges) need no companion change.
+"""
+function _sideband_imsign(freq_windows)
+    any(fw -> fw.sideband < 0, freq_windows) || return nothing
+    flatmap(fw -> fill(fw.sideband < 0 ? Int8(-1) : Int8(1), fw.nchan), freq_windows)
+end
 
 function _widetable_fitsidi(uv, fits)
     length(unique(fw.freqid for fw in uv.freq_windows)) == 1 || error("multi-FREQID files not supported")
@@ -377,8 +401,9 @@ function _widetable_fitsidi(uv, fits)
     uvw       = _decode_uvw(meta)
     source_id = Int.(meta.SOURCE)
     frq = frequencies(uv.freq_windows)                      # authoritative per-channel freq; stokes reused from each cell
+    imsign = _sideband_imsign(uv.freq_windows)              # LSB bands: baseband spectrum → conjugate (nothing if all USB)
     # L1: each cell is a `mapview` transform of the L0 N-D array — no `parent`, the lazy column is `mapview` itself
-    visibility = mapview(nd -> _viscell(nd, n_complex, n_stokes, n_total, frq), cols.FLUX)
+    visibility = mapview(nd -> _viscell(nd, n_complex, n_stokes, n_total, frq, imsign), cols.FLUX)
     weight = if haskey(cols, :WEIGHT)                        # separate WEIGHT N-D (per stokes, band)
         mapview(w -> KeyedArray(FitsWMatrixSep(keyless_unname(w), n_stokes, nchan_per_IF, n_total); stokes=axiskeys(w, :STOKES), freq=frq), cols.WEIGHT)
     else                                                     # embedded weight = 3rd COMPLEX entry of FLUX
@@ -405,6 +430,11 @@ function _widetable_uvfits(uv, fits)
     uvw       = _decode_uvw(meta)
     source_id = fill(1, length(baseline))
     frq = frequencies(uv.freq_windows)
+    # No sideband conjugation here: a UVFITS FREQ axis is a *sky* frequency axis as the file declares it
+    # (`sideband` comes from an AIPS FQ SIDEBAND column, or from `sign(CDELT)` when there is no FQ table
+    # at all), not the correlator's baseband axis. Files that genuinely run down in frequency exist and
+    # carry sky-convention values — e.g. `test/data/0332-391.uvfits` (ATCA, CDELT < 0). The baseband
+    # convention `_sideband_imsign` resolves is a FITS-IDI correlator-output one.
     visibility = mapview(nd -> _viscell(nd, n_complex, n_stokes, n_total, frq), cols.DATA)
     weight     = mapview(nd -> KeyedArray(FitsWMatrixEmb(keyless_unname(nd), n_complex, n_stokes, n_total); stokes=axiskeys(nd, :STOKES), freq=frq), cols.DATA)
     wt = StructArray((; baseline, datetime, uvw, source_id, visibility, weight))

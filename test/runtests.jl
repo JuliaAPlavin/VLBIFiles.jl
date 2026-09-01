@@ -1286,6 +1286,15 @@ end
     @test c[2,1] == Complex{Float32}(3, 4)                       # next stokes, same channel
     @test c[1,2] == Complex{Float32}(nc*ns+1, nc*ns+2)           # next channel
     @test allocs(c, 2, 3, 100) == 0
+    @test c.imsign === nothing                                   # no sideband conjugation by default
+
+    # per-channel imaginary sign: -1 conjugates that channel, +1 leaves it alone, and the element type
+    # is unchanged (Int8 × Float32 = Float32)
+    cc = VLBIFiles.FitsVMatrix(blk, nc, ns, nch, Int8[1, -1, 1])
+    @test eltype(cc) == Complex{Float32}
+    @test cc[1,1] === c[1,1] && cc[1,3] === c[1,3]
+    @test cc[1,2] === conj(c[1,2]) && cc[2,2] === conj(c[2,2])
+    @test allocs(cc, 2, 3, 100) == 0
 end
 
 @testitem "weight matrices" begin
@@ -1600,6 +1609,152 @@ end
         syn = filter(r -> startswith(r.reason, "Syn"), fl)
         @test all(r -> r.antenna_no == 1, syn)
         @test count(r -> r.timerange == VLBIFiles.ClosedInterval(DateTime("2026-01-09T19:25:20.065"), DateTime("2026-01-09T19:30:17.020")), syn) == 2
+    end
+end
+
+@testitem "FITS-IDI lower-sideband conjugation (synthetic)" begin
+    using VLBIFiles: FITSIO
+    using VLBIFiles.FITSIO: FITS, FITSHeader, TableHDU
+    using AxisKeys, Unitful, Statistics
+
+    # A minimal FITS-IDI file: `nIF` bands of `nchan` channels, one stokes, `ntime` records of ONE
+    # baseline carrying a pure delay `tau` of unit amplitude. The signal is defined on the SKY
+    # frequencies the reader maps the channels to (`ν = REF_FREQ + BANDFREQ + (k−1)·SIDEBAND·CH_WIDTH`),
+    # and written the way a correlator writes it: as the BASEBAND spectrum, i.e. conjugated on the
+    # lower-sideband bands.
+    function write_idi(path; sidebands, tau, nchan=8, chwidth=1e6, reffreq=8.0e9, ntime=3)
+        nIF = length(sidebands); nst = 1
+        bandfreq = [(b - 1) * nchan * chwidth for b in 1:nIF]
+        ν = [reffreq + bandfreq[b] + (k - 1) * sidebands[b] * chwidth for k in 1:nchan, b in 1:nIF]
+        flux = zeros(Float32, 2 * nst * nchan * nIF, ntime)
+        for r in 1:ntime, b in 1:nIF, k in 1:nchan
+            z = cis(2π * ν[k, b] * tau)
+            sidebands[b] < 0 && (z = conj(z))            # what the correlator writes for an LSB band
+            i = 2 * ((b - 1) * nchan + (k - 1)) + 1
+            flux[i, r] = real(z); flux[i + 1, r] = imag(z)
+        end
+        FITS(path, "w") do f
+            write(f, ["ANNAME", "STABXYZ", "NOSTA", "MNTSTA"],
+                  Any[["AA", "BB"], Float64[1 2; 3 4; 5 6], Int32[1, 2], Int32[0, 0]];
+                  hdutype=TableHDU, name="ARRAY_GEOMETRY",
+                  header=FITSHeader(["EXTVER", "ARRNAM", "FREQ", "RDATE"],
+                                    Any[1, "TESTARR", reffreq, "2020-01-01"], fill("", 4)))
+            write(f, ["FREQID", "BANDFREQ", "CH_WIDTH", "TOTAL_BANDWIDTH", "SIDEBAND"],
+                  Any[Int32[1], reshape(Float64.(bandfreq), nIF, 1),
+                      reshape(fill(Float64(chwidth), nIF), nIF, 1),
+                      reshape(fill(Float64(nchan * chwidth), nIF), nIF, 1),
+                      reshape(Int32.(sidebands), nIF, 1)];
+                  hdutype=TableHDU, name="FREQUENCY",
+                  header=FITSHeader(["EXTVER", "NO_BAND", "REF_FREQ"], Any[1, nIF, reffreq], fill("", 3)))
+            hdr = FITSHeader(
+                ["EXTVER", "DATE-OBS", "RDATE", "NO_CHAN", "REF_FREQ", "CHAN_BW", "NO_BAND", "MAXIS",
+                 "MAXIS1", "CTYPE1", "CRVAL1", "CDELT1", "CRPIX1",
+                 "MAXIS2", "CTYPE2", "CRVAL2", "CDELT2", "CRPIX2",
+                 "MAXIS3", "CTYPE3", "CRVAL3", "CDELT3", "CRPIX3",
+                 "MAXIS4", "CTYPE4", "CRVAL4", "CDELT4", "CRPIX4",
+                 "MAXIS5", "CTYPE5", "CRVAL5", "CDELT5", "CRPIX5",
+                 "MAXIS6", "CTYPE6", "CRVAL6", "CDELT6", "CRPIX6", "OBSRA", "OBSDEC"],
+                Any[1, "2020-01-01", "2020-01-01", nchan, reffreq, chwidth, nIF, 6,
+                    2, "COMPLEX", 1.0, 1.0, 1.0,
+                    nst, "STOKES", -1.0, -1.0, 1.0,
+                    nchan, "FREQ", reffreq, chwidth, 1.0,
+                    nIF, "BAND", 1.0, 1.0, 1.0,
+                    1, "RA", 0.0, 0.0, 1.0,
+                    1, "DEC", 0.0, 0.0, 1.0, 0.0, 0.0],
+                fill("", 40))
+            write(f, ["UU", "VV", "WW", "DATE", "TIME", "BASELINE", "SOURCE", "INTTIM", "FREQID",
+                      "FLUX", "WEIGHT"],
+                  Any[zeros(Float64, ntime), zeros(Float64, ntime), zeros(Float64, ntime),
+                      fill(2.4585e6, ntime), collect(range(0.0, step=1 / 86400, length=ntime)),
+                      fill(Int32(258), ntime), fill(Int32(1), ntime), fill(Float32(2), ntime),
+                      fill(Int32(1), ntime), flux, ones(Float32, nst * nIF, ntime)];
+                  hdutype=TableHDU, name="UV_DATA", header=hdr)
+        end
+        (; path, flux, ν)
+    end
+
+    # per-IF delay from the adjacent-channel phase step, channels taken in ASCENDING sky frequency
+    function if_delays(vis, freqs, nchan, nIF)
+        map(1:nIF) do b
+            ks = collect((b - 1) * nchan + 1 : b * nchan)
+            ks = ks[sortperm(freqs[ks])]
+            acc = sum(conj(vis[1, ks[j]]) * vis[1, ks[j + 1]] for j in 1:nchan-1)
+            angle(acc) / (2π * ustrip(u"Hz", freqs[ks[2]] - freqs[ks[1]]))
+        end
+    end
+
+    dir = mktempdir()
+    nchan = 8
+
+    # ── mixed USB + LSB: ONE physical delay must read back with ONE sign ──────────────────────────
+    w = write_idi(joinpath(dir, "mixed.idifits"); sidebands=[1, -1], tau=30e-9, nchan)
+    uv = VLBI.load(VLBI.UVData, w.path)
+    @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, -1]
+    @test VLBIFiles._sideband_imsign(uv.freq_windows) == vcat(fill(Int8(1), nchan), fill(Int8(-1), nchan))
+    wt = VLBIFiles.uvtable_wide(uv)
+    vis = wt.visibility[1]
+    freqs = axiskeys(vis, :freq)
+    @test issorted(freqs[1:nchan]) && issorted(freqs[nchan+1:end]; rev=true)   # LSB descends in ν
+    d = if_delays(vis, freqs, nchan, 2)
+    @test all(≈(30e-9; rtol=1e-5), d)                       # same sign AND magnitude on both sidebands
+    # the LSB band is the file's values conjugated, channel by channel; the USB band is untouched
+    raw(k) = ComplexF32(w.flux[2k - 1, 1], w.flux[2k, 1])
+    @test all(k -> vis[1, k] === raw(k), 1:nchan)
+    @test all(k -> vis[1, k] === conj(raw(k)), nchan+1:2nchan)
+
+    # ── the same file WITHOUT the fix: the LSB band reads as a delay of the opposite sign ─────────
+    # (the fix is an involution, so re-conjugating the LSB channels reproduces the pre-fix read exactly)
+    dpre = if_delays(map(k -> k > nchan ? conj(vis[1, k]) : vis[1, k], reshape(1:2nchan, 1, :)),
+                     freqs, nchan, 2)
+    @test dpre[1] ≈ 30e-9  rtol=1e-5
+    @test dpre[2] ≈ -30e-9  rtol=1e-5
+
+    # ── all-USB: provably untouched — no per-channel sign at all, values verbatim ─────────────────
+    wu = write_idi(joinpath(dir, "allusb.idifits"); sidebands=[1, 1], tau=30e-9, nchan)
+    uvu = VLBI.load(VLBI.UVData, wu.path)
+    @test VLBIFiles._sideband_imsign(uvu.freq_windows) === nothing
+    wtu = VLBIFiles.uvtable_wide(uvu)
+    visu = wtu.visibility[1]
+    @test AxisKeys.keyless_unname(visu).imsign === nothing
+    @test all(k -> visu[1, k] === ComplexF32(wu.flux[2k - 1, 1], wu.flux[2k, 1]), 1:2nchan)
+    @test all(≈(30e-9; rtol=1e-5), if_delays(visu, axiskeys(visu, :freq), nchan, 2))
+end
+
+@testitem "FITS-IDI lower-sideband acceptance (BL178AC)" begin
+    using Dates, Unitful, Statistics, AxisKeys
+
+    p = get(ENV, "VLBIFILES_TEST_BL178AC",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/tracks/BL178AC/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.idifits")
+    if !isfile(p)
+        @info "Skipping BL178AC lower-sideband acceptance test, file not found: $p"
+    else
+        uv = VLBI.load(VLBI.UVData, p)
+        # VLBA 15 GHz, 8 IFs alternating LSB/USB, 16 channels × 0.5 MHz
+        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
+        nchan = 16
+        wt = VLBIFiles.uvtable_wide(uv)
+
+        # scan 4 of the session (3C84 = 0316+413), baseline KP–LA, RR
+        t1, t2 = DateTime("2011-12-12T02:09:30"), DateTime("2011-12-12T02:12:44")
+        ix = findall(i -> t1 ≤ wt.datetime[i] ≤ t2 &&
+                          Set(wt.baseline[i].antennas) == Set((:KP, :LA)), eachindex(wt))
+        @test !isempty(ix)
+        s = findfirst(==(:RR), uv.header.stokes)
+        vis = [[wt.visibility[i][s, k] for k in 1:8nchan] for i in ix]
+        freqs = axiskeys(wt.visibility[ix[1]], :freq)
+        # per-IF delay from the adjacent-channel phase step, channels in ascending sky frequency
+        delays = map(1:8) do b
+            ks = collect((b - 1) * nchan + 1 : b * nchan)
+            ks = ks[sortperm(freqs[ks])]
+            acc = sum(v -> sum(j -> conj(v[ks[j]]) * v[ks[j + 1]], 1:nchan-1), vis)
+            angle(acc) / (2π * ustrip(u"Hz", freqs[ks[2]] - freqs[ks[1]])) * 1e9
+        end
+        # ONE physical delay: all 8 IFs agree in sign and magnitude (the overall sign is that of the
+        # file's baseline orientation). Before the sideband conjugation the four LSB IFs read
+        # −90…−108 ns against the USB IFs' +82…+106 ns — one delay with two signs.
+        @test allequal(sign.(delays))
+        @test all(d -> 80 < abs(d) < 110, delays)
+        @test 90 < abs(median(delays)) < 105
     end
 end
 
