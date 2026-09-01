@@ -79,12 +79,11 @@ frequency(fi::FitsImage) = axis_val(fi.header, "FREQ") * u"Hz" |> u"GHz"
 """
     ICRSCoords(fi::FitsImage; mode=:OBS)
 
-Return coordinates associated with a FITS image. `mode=:OBS` returns the
-observation pointing from `OBSRA`/`OBSDEC` and is the default for backwards
-compatibility. `mode=:CRVAL` returns the image WCS reference coordinate from
+Return coordinates associated with a FITS image. `mode=:OBS` returns the observation pointing from `OBSRA`/`OBSDEC`.
+`mode=:CRVAL` returns the image WCS reference coordinate from
 the `CRVAL` cards of its RA and Dec axes.
 """
-function ICRSCoords(fi::FitsImage; mode=:OBS)
+function ICRSCoords(fi::FitsImage; mode::Symbol=:OBS)
     ra_deg, dec_deg = if mode === :OBS
         (fi.header["OBSRA"], fi.header["OBSDEC"])
     elseif mode === :CRVAL
@@ -102,39 +101,34 @@ function prepare_header(image::KeyedArray{<:Any,2}; unit::String="JY/PIXEL", fre
     axks = axiskeys(image)
     pixsizes = step.(axks)
     map(NamedTuple{(:key,:value,:comment)}, [
-        ("SIMPLE"  , true           , "conforms to FITS standard" ),
-        ("BITPIX"  , -64            , "array data type"           ),
-        ("NAXIS"   , 2              , "number of array dimensions"),
-        ("NAXIS1"  , size(image, 1) , ""                          ),
-        ("NAXIS2"  , size(image, 2) , ""                          ),
-        ("EXTEND"  , true           , ""                          ),
-        # ("OBJECT"  , source    , ""                          ),
-        ("CTYPE1"  , "RA---SIN"     , ""                          ),
-        ("CTYPE2"  , "DEC--SIN"     , ""                          ),
-        ("CDELT1"  , ustrip(u"°", pixsizes[1]), ""                          ),
-        ("CDELT2"  , ustrip(u"°", pixsizes[2]), ""                          ),
-        # ("OBSRA"   , 180.0        , ""                          ),
-        # ("OBSDEC"  , 0.0       , ""                          ),
-        ("FREQ"    , freq         , ""                          ),
-        ("CRPIX1"  , -(first(axks[1])/pixsizes[1] - 1), ""        ),
-        ("CRPIX2"  , -(first(axks[2])/pixsizes[2] - 1), ""        ),
-        # ("MJD"     , 0       , ""                          ),
-        # ("TELESCOP", "VLBI"         , ""                          ),
-        ("BUNIT"   , unit           , ""                          ),
-        ("STOKES"  , "I"         , ""                          ),
+        ("SIMPLE", true, "conforms to FITS standard"),
+        ("BITPIX", -64, "array data type"),
+        ("NAXIS", 2, "number of array dimensions"),
+        ("NAXIS1", size(image, 1), ""),
+        ("NAXIS2", size(image, 2), ""),
+        ("EXTEND", true, ""),
+        ("CTYPE1", "RA---SIN", ""),
+        ("CTYPE2", "DEC--SIN", ""),
+        ("CDELT1", ustrip(u"°", pixsizes[1]), ""),
+        ("CDELT2", ustrip(u"°", pixsizes[2]), ""),
+        ("FREQ", freq, ""),
+        ("CRPIX1", -(first(axks[1]) / pixsizes[1] - 1), ""),
+        ("CRPIX2", -(first(axks[2]) / pixsizes[2] - 1), ""),
+        ("BUNIT", unit, ""),
+        ("STOKES", "I", ""),
     ]) |> FITSHeader
 end
 
 function save(fname, image::KeyedArray{<:Any,2}; kwargs...)
-    rm(fname, force=true)
-    FITS(fname, "w") do f
-        try
-            # img = parent(image[end:-1:1, :])  # XXX: is it needed?
-            FITSIO.write(f, ustrip.(u"Jy", AxisKeys.keyless_unname(image)); header=prepare_header(image; kwargs...))
-        catch e
-            @error "Got exception when writing image data to FITS" e
-            rethrow()
+    header = prepare_header(image; kwargs...)
+    data = ustrip.(u"Jy", AxisKeys.keyless_unname(image))
+    path = abspath(fname)
+    mktempdir(dirname(path)) do dir
+        tmp = joinpath(dir, basename(path))
+        FITS(tmp, "w") do f
+            FITSIO.write(f, data; header)
         end
+        mv(tmp, path; force=true)
     end
 end
 

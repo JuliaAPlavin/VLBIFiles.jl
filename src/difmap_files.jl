@@ -7,15 +7,9 @@ function load(T::Type{MultiComponentModel}, src)
 end
 
 function load(::Type{MultiComponentModel}, src, ::Val{:mod})
-    mat = try
-        readdlm(src, String, comments=true, comment_char='!')::Matrix{String}
-    catch err
-        if hasfield(typeof(err), :msg) && occursin("number of rows in dims must be > 0, got 0", err.msg)
-            fill("", (0, 7))  # empty string matrix with 7 columns
-        else
-            rethrow()
-        end
-    end
+    has_data = any(line -> !isempty(strip(first(split(line, '!'; limit=2)))), eachline(src))
+    mat = has_data ? readdlm(src, String, comments=true, comment_char='!')::Matrix{String} :
+                     Matrix{String}(undef, 0, 7)
     cols = @p begin
         mat
         map(isempty(_) ? nothing : parse(Float64, rstrip(_, 'v')))
@@ -23,7 +17,6 @@ function load(::Type{MultiComponentModel}, src, ::Val{:mod})
         NamedTuple{(:flux, :radius, :theta_deg, :major, :ratio, :phi_deg, :T, :freq, :specindex)[1:length(__)]}(__)
     end
     if length(cols) == 3
-        # clean model: many components of the same type (Point)
         @p begin
             cols
             Tables.rows()
@@ -35,7 +28,6 @@ function load(::Type{MultiComponentModel}, src, ::Val{:mod})
             MultiComponentModel(__)
         end
     elseif length(cols) >= 7
-        # arbitrary model: typically a few components, can have different types
         @p begin
             cols
             Tables.rows()
@@ -72,7 +64,8 @@ end
 
 function load(::Type{MultiComponentModel}, src, ::Val{:fits})
     mod = FITS(src) do f
-        @p _last_hdu(f, "AIPS CC") |>
+        hdu = @something _last_hdu(f, "AIPS CC") error("no AIPS CC table in $src")
+        @p hdu |>
             columntable |>
             rowtable |>
             map() do c
@@ -114,7 +107,7 @@ function save(file, mod::MultiComponentModel)
                 write(io, f""" {ustrip(u"mas", fwhm_max(comp)):11.6g}v""")
                 write(io, f""" {fwhm_min(comp) / fwhm_max(comp):11.6g}{comp isa EllipticGaussian ? "v" : " "}""")
                 write(io, f""" {comp isa EllipticGaussian ? rad2deg(position_angle(comp)) : 0:10.6g} """)
-                write(io, f""" {comp isa Point ? 0 : 1:d}""")
+                write(io, f""" {1:d}""")
             end
             write(io, "\n")
         end

@@ -6,13 +6,12 @@ function guess_type(src)
     elseif isvalid(line) && startswith(line, "* This file processed by ")
         Alist
     else
-        hdunames = map(name, FITS(src))
-        ctypes = try
+        hdunames, ctypes = try
             FITS(src) do f
-                read_header(f[1]) |> axis_types
+                map(name, f), axis_types(read_header(f[1]))
             end
-        catch e
-            error("Cannot read $src as a FITS file")
+        catch err
+            error("cannot read $src as FITS: $(sprint(showerror, err))")
         end
         if "RA---SIN" ∈ ctypes
             return FitsImage

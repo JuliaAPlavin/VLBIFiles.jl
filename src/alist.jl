@@ -8,15 +8,13 @@ function load(::Type{Alist}, file)
     map(raw) do x
         m = match(r"^(?<doy>\d\d\d)-(?<h>\d\d)(?<m>\d\d)(?<s>\d\d)$", x.timetag)
         datetime = Date(x.year) + Day(parse(Int, m[:doy]) - 1) + Time(parse(Int, m[:h]), parse(Int, m[:m]), parse(Int, m[:s]))
-        freq_spec = x.ref_freq*u"MHz"
+        freq_spec = x.ref_freq * u"MHz"
         (;
             x.root_id, source=Symbol(x.source), datetime, x.scan_id, x.length,
             freq_spec, spec=VisSpec(Baseline(Symbol.(Tuple(x.baseline))), UV(x.u * 1e6, x.v * 1e6)),
             stokes=Symbol(x.polarization),
-            # Lindy:
-            # total_phas adds in the a priori earth delay model at the reference time and frequency. you generally don't need to use it. you can use resid_phase
             value=x.amp / 1e4 * cis(deg2rad(x.resid_phas)) * (1 ±ᵤ (1 / x.snr)),
-            x.snr
+            x.snr,
         )
     end
 end

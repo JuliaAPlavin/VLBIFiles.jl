@@ -29,17 +29,14 @@ end
 function colarray_postfunc(fhead::FITSHeader, ::Val{:WEIGHT})
     col_naxkeys = named_axiskeys_tablecol_fitsidi(fhead)[(:STOKES, :BAND)]
     resf(x::AbstractArray) = KeyedArray(reshape(x, Tuple(map(length, col_naxkeys))); col_naxkeys...)
-	resf(x::Number) = x
-	return resf
+    resf(x::Number) = x
+    return resf
 end
 
 function colarray_postfunc(fhead::FITSHeader, ::Val{:DATA})
     col_naxkeys = named_axiskeys_tablecol_uvfits(fhead)
     x -> KeyedArray(reshape(x, Tuple(map(length, col_naxkeys))); col_naxkeys...)
 end
-
-
-
 struct TableHDUColumn{T, P} <: AbstractVector{T}
     hdu::TableHDU
     properties::P

@@ -22,7 +22,7 @@ struct MmapArrayRow{T<:Number} <: AbstractVector{T}
 end
 
 function _mmap_column(ctx::MmapTableContext, hdu::TableHDU, colnum::Integer)
-    typecode, repeat, width = fits_get_coltype(hdu.fitsfile, colnum)
+    typecode, repeat, _ = fits_get_coltype(hdu.fitsfile, colnum)
     col_offset = _compute_column_byte_offset(hdu.fitsfile, colnum)
     T = get(_CFITSIO_TYPECODE_TO_JULIA, typecode, nothing)
     T === nothing && return nothing  # unsupported type (e.g. string)
@@ -37,15 +37,11 @@ Base.size(col::MmapColumn) = (col.ctx.nrows,)
 Base.size(row::MmapArrayRow) = (row.repeat,)
 Base.IndexStyle(::Type{<:MmapArrayRow}) = IndexLinear()
 
-# --- Scalar getindex ---
-
 @inline function Base.getindex(col::MmapColumn{T, T}, i::Int) where {T<:Number}
     @boundscheck checkbounds(col, i)
     pos = col.ctx.data_start + col.col_offset + (i - 1) * col.ctx.row_bytes + 1
     GC.@preserve col ntoh(unsafe_load(Ptr{T}(pointer(col.ctx.data, pos))))
 end
-
-# --- Array getindex ---
 
 @inline function Base.getindex(row::MmapArrayRow{T}, i::Int) where {T<:Number}
     @boundscheck checkbounds(row, i)
@@ -58,12 +54,8 @@ end
     MmapArrayRow{T}(col.ctx, pos, col.repeat)
 end
 
-# --- Fast bulk collect via single-pass pread ---
-
 Base.collect(col::MmapColumn) = only(materialize_columns((col,)))
 Base.copyto!(dest::AbstractVector, col::MmapColumn) = (_multi_collect((col,), col.ctx, (dest,)); dest)
-
-# --- Multi-column single-pass collect ---
 
 function materialize_columns(cols::Union{Tuple, NamedTuple})
     @assert all(c -> c isa MmapColumn, cols)
@@ -130,8 +122,6 @@ end
     @inbounds dest[idx] = col[idx]
 end
 
-# --- Prefetch (madvise WILLNEED) ---
-
 function prefetch!(c::MmapColumn, rows::AbstractUnitRange{<:Integer})
     ctx = c.ctx
     start = ctx.data_start + (first(rows) - 1) * ctx.row_bytes
@@ -142,10 +132,7 @@ end
 
 prefetch!(c::MappedArray, rows::AbstractUnitRange{<:Integer}) = prefetch!(parent(c), rows)
 
-# Prefetch the file region backing a column of per-row visibility/weight matrices (each a KeyedArray
-# over a FitsV/WMatrix whose `.block` reshapes one MmapArrayRow). `madvise(WILLNEED)` over the
-# [min,max] row byte-positions turns a scattered per-row read into one sequential readahead — only
-# worthwhile when that span fits in RAM, so callers prefetch a chunk (e.g. one scan) at a time.
+# Prefetch the byte span backing a chunk of lazy visibility or weight matrices.
 _backing_mmaprow(v) = parent(keyless_unname(keyless_unname(v).block))
 function prefetch!(col::AbstractVector{<:KeyedArray})
     isempty(col) && return nothing
@@ -163,8 +150,6 @@ function prefetch!(col::AbstractVector{<:KeyedArray})
     return nothing
 end
 
-# --- Helpers ---
-
 function _fits_get_hduaddr(fitsfile)
     headstart = Ref{Clonglong}(0)
     datastart = Ref{Clonglong}(0)
@@ -179,8 +164,7 @@ end
 
 function _column_byte_width(fitsfile, colnum::Integer)
     typecode, repeat, width = fits_get_coltype(fitsfile, colnum)
-    # For string columns (typecode=16), width equals repeat (display width),
-    # but actual storage is 1 byte per character = repeat bytes total.
+    # String width is display width; storage remains one byte per character.
     typecode == 16 ? repeat : repeat * width
 end
 
@@ -209,7 +193,7 @@ function _mmap_table_context(hdu::TableHDU)
     row_bytes = fhead["NAXIS1"]
     nrows = fits_get_num_rows(hdu.fitsfile)
 
-    # Validate that our column byte width computation agrees with NAXIS1
+    # Refuse mmap layout when computed column widths disagree with the row stride.
     ncols = fhead["TFIELDS"]
     computed_row_bytes = sum(_column_byte_width(hdu.fitsfile, c) for c in 1:ncols)
     computed_row_bytes == row_bytes || error("computed column byte widths disagree with NAXIS1")
@@ -218,7 +202,6 @@ function _mmap_table_context(hdu::TableHDU)
     data = Mmap.mmap(io, Vector{UInt8})
     close(io)
 
-    # ccall(:madvise, Cint, (Ptr{UInt8}, Csize_t, Cint), pointer(data), length(data), 1)  # MADV_RANDOM=1
     ccall(:madvise, Cint, (Ptr{UInt8}, Csize_t, Cint), pointer(data), length(data), 2) # MADV_SEQUENTIAL=2
 
     return MmapTableContext(filepath, data, addr.datastart, row_bytes, nrows)
