@@ -952,7 +952,7 @@ end
 @testitem "fitsidi Obit MeerKAT (non-standard axes/antennas)" tags=[:external_data] setup=[TestData] skip=(
         let p = joinpath(abspath(get(ENV, "VLBIFILES_TESTDATA",
                                      normpath(joinpath(@__DIR__, "..", "..", "VLBIFiles.jl-testdata")))),
-                         "pkg-data", "GOALS_GroupS2_Ref59_Cals_Avg.idi")
+                         "pkg-data", "GOALS_GroupS2_Ref59_Cals_Avg.excerpt.idi")
             if isfile(p)
                 false
             else
@@ -972,7 +972,7 @@ end
     using StaticArrays
     using Unitful
 
-    p = testdata("pkg-data/GOALS_GroupS2_Ref59_Cals_Avg.idi")
+    p = testdata("pkg-data/GOALS_GroupS2_Ref59_Cals_Avg.excerpt.idi")
     uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test uv.header.stokes == [:XX, :YY, :XY, :YX]     # linear feeds
 
@@ -1003,7 +1003,7 @@ end
     @test all(isnothing, wt.source)
     @test unique(wt.source_id) == [0]
     tbl = @test_logs (:warn, r"source ids absent from the source catalogue") match_mode=:any uvtable(uv)
-    @test length(tbl) == 5_406_048
+    @test length(tbl) == 160
 
     # full pipeline: wide table -> per-baseline 2x2 coherency, 8 channels
     @test size(wt.visibility[1]) == (4, 8)               # (stokes, freq)
