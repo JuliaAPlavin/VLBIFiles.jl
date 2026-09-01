@@ -3,7 +3,7 @@ using Random
 using VLBIFiles
 
 const DEFAULT_PATH = "/Users/aplavin/work/galactic_scatter/2005+403/data/archival/vlba/UG002/VLBA_UG002O_ug002o_BIN0_SRC0_0_180821T142741.idifits"
-# const DEFAULT_PATH = joinpath(@__DIR__, "data/BL146_1.fits")
+# const DEFAULT_PATH = joinpath(@__DIR__, "VLBIFiles.jl-testdata/pkg-data/BL146_1.fits")
 const SINK = Ref{Any}()
 
 bench_path() = get(ENV, "VLBIFILES_BENCHMARK_PATH", DEFAULT_PATH)

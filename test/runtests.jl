@@ -1,7 +1,44 @@
 using TestItems
 using TestItemRunner
-@run_package_tests
 
+# Testitems tagged `:external_data` read a data file, so they need the test-data clone below;
+# those also tagged `:local_bigdata` need a file too large to publish at all and skip themselves
+# unless it happens to be on this machine. Set VLBIFILES_NO_DATA to run the rest alone — the pure
+# unit testitems, which touch no file, no clone and no network.
+@run_package_tests filter=ti -> !haskey(ENV, "VLBIFILES_NO_DATA") || :external_data ∉ ti.tags
+
+
+# Every data file the tests read lives in the companion repository
+# https://github.com/aplavin/VLBIFiles.jl-testdata — the package's own fixtures under `pkg-data/`,
+# the large real-correlator files under `astrogeo/`, `vlba-difx/`, `jive/`, `vsop/` and `misc/`.
+# It is cloned into `test/VLBIFiles.jl-testdata/` the first time a testitem needs it and never
+# touched again: an existing directory is used exactly as it is, with no fetch, no update and no
+# network access at all. The clone tracks `main` (append-mostly repository, same owner), so a
+# checkout moves forward only when you `git pull` in it. With neither a checkout nor network the
+# testitems gated on `isfile` skip themselves, as they always did; the ones reading the package's
+# own fixtures have nothing to test against and fail.
+@testmodule TestData begin
+    export testdata
+
+    const ROOT = let
+        dir = joinpath(@__DIR__, "VLBIFiles.jl-testdata")
+        if !isdir(dir)
+            @info "Cloning the VLBIFiles.jl test-data repository" dir
+            success(`git clone --depth 1 https://github.com/aplavin/VLBIFiles.jl-testdata $dir`) ||
+                @warn "Could not clone the test-data repository — tests that need data files will skip" dir
+        end
+        dir
+    end
+
+    "Path of a file in the test-data repository, e.g. `testdata(\"pkg-data/vis.fits\")`."
+    testdata(parts...) = joinpath(ROOT, parts...)
+end
+
+@testitem "testdata root" tags=[:external_data] setup=[TestData] begin
+    @test testdata() == TestData.ROOT
+    @test testdata("pkg-data/vis.fits") == joinpath(TestData.ROOT, "pkg-data", "vis.fits")
+    @test isdir(TestData.ROOT) == isfile(testdata("pkg-data/vis.fits"))   # all files or none
+end
 
 @testitem "uvw_wavelengths" begin
     using Unitful
@@ -36,24 +73,22 @@ end
     @test_throws Exception VLBIFiles.uvw_keys((Symbol("UU-L"),:VV,:WW))       # tags don't match
 end
 
-@testitem "generic loading" begin
-    cd(dirname(@__FILE__))
-    @test VLBI.guess_type("./data/map.fits") == VLBI.FitsImage
-    @test VLBI.guess_type("./data/vis.fits") == VLBI.UVData
-    @test VLBI.guess_type("./data/vis_multichan.vis") == VLBI.UVData
-    @test VLBI.guess_type("./data/difmap_model.mod") == MultiComponentModel
-    @test VLBI.guess_type("./data/difmap_model_empty.mod") == MultiComponentModel
-    @test VLBI.guess_type("./data/alist_v6.fsumm") == VLBI.Alist
+@testitem "generic loading" tags=[:external_data] setup=[TestData] begin
+    @test VLBI.guess_type(testdata("pkg-data/map.fits")) == VLBI.FitsImage
+    @test VLBI.guess_type(testdata("pkg-data/vis.fits")) == VLBI.UVData
+    @test VLBI.guess_type(testdata("pkg-data/vis_multichan.vis")) == VLBI.UVData
+    @test VLBI.guess_type(testdata("pkg-data/difmap_model.mod")) == MultiComponentModel
+    @test VLBI.guess_type(testdata("pkg-data/difmap_model_empty.mod")) == MultiComponentModel
+    @test VLBI.guess_type(testdata("pkg-data/alist_v6.fsumm")) == VLBI.Alist
 end
 
-@testitem "img don't read data" begin
+@testitem "img don't read data" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using StaticArrays
     using Statistics
     using AxisKeys
-    cd(dirname(@__FILE__))
 
-    img = VLBI.load("./data/map.fits", read_data=false)
+    img = VLBI.load(testdata("pkg-data/map.fits"), read_data=false)
     @test_throws "not loaded" KeyedArray(img)
 
     @test VLBI.pixel_size(img) ≈ 0.2u"mas"  rtol=1e-5
@@ -62,7 +97,7 @@ end
     @test frequency(img) ≈ 4.344u"GHz"
 
     bm = beam(img)
-    @test VLBI.load(Beam, "./data/map.fits") === bm
+    @test VLBI.load(Beam, testdata("pkg-data/map.fits")) === bm
     @test effective_area(bm) ≈ 6.5519451u"mas^2"  rtol=1e-5
     @test fwhm_max(bm) ≈ 4.02887356u"mas"  rtol=1e-5
     @test fwhm_min(bm) ≈ 1.43523228u"mas"  rtol=1e-5
@@ -70,18 +105,17 @@ end
     @test intensity(ModelComponent(bm))(SVector(0.5u"mas", 0u"mas")) ≈ 0.714721  rtol=1e-5
 end
     
-@testitem "img read data" begin
+@testitem "img read data" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using StaticArrays
     using Statistics
     using AxisKeys
     using SkyCoords
-    cd(dirname(@__FILE__))
 
-    img = VLBI.load("./data/map.fits", read_data=true)
-    @test img.data == VLBI.load(VLBI.FitsImage, "./data/map.fits").data
+    img = VLBI.load(testdata("pkg-data/map.fits"), read_data=true)
+    @test img.data == VLBI.load(VLBI.FitsImage, testdata("pkg-data/map.fits")).data
     KA = KeyedArray(img)
-    @test KA == VLBI.load(KeyedArray, "./data/map.fits")
+    @test KA == VLBI.load(KeyedArray, testdata("pkg-data/map.fits"))
     @test size(KA) == (512, 512)
     @test mean(KA) ≈ 2.4069064f-5
     @test maximum(KA) ≈ 0.021357307f0
@@ -121,49 +155,46 @@ end
     @test AxisKeys.keyless_unname(img_r) ≈ AxisKeys.keyless_unname(ustrip.(u"Jy", img))
 end
 
-@testitem "img read clean" begin
+@testitem "img read clean" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using StaticArrays
     using Statistics
     using AxisKeys
-    cd(dirname(@__FILE__))
 
-    mod = VLBI.load(MultiComponentModel, "./data/map.fits")
+    mod = VLBI.load(MultiComponentModel, testdata("pkg-data/map.fits"))
     @test length(components(mod)) == 361
     @test sum(flux, components(mod)) ≈ 0.038659f0u"Jy"
     @test mean(first ∘ coords, components(mod)) ≈ -0.913573508654587u"mas"
     @test mean(last ∘ coords, components(mod)) ≈ 8.145706523588233u"mas"
 
-    @test VLBI.load(MultiComponentModel, VLBI.load("./data/map.fits")) == mod
+    @test VLBI.load(MultiComponentModel, VLBI.load(testdata("pkg-data/map.fits"))) == mod
 end
 
-@testitem "img read two CC tables" begin
+@testitem "img read two CC tables" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using StaticArrays
     using Statistics
     using AxisKeys
-    cd(dirname(@__FILE__))
 
-    if isfile("./data/J0840-5732_X_2010_03_11_dew_map.fits")
-        img = VLBI.load(KeyedArray, "./data/J0840-5732_X_2010_03_11_dew_map.fits")
+    if isfile(testdata("pkg-data/J0840-5732_X_2010_03_11_dew_map.fits"))
+        img = VLBI.load(KeyedArray, testdata("pkg-data/J0840-5732_X_2010_03_11_dew_map.fits"))
         @test size(img) == (1024, 1024)
         @test axiskeys(img, 1) ≈ (76.65:-0.15:-76.8)u"mas"  rtol=1e-5
         
-        mod = VLBI.load(MultiComponentModel, "./data/J0840-5732_X_2010_03_11_dew_map.fits")
+        mod = VLBI.load(MultiComponentModel, testdata("pkg-data/J0840-5732_X_2010_03_11_dew_map.fits"))
         @test length(components(mod)) == 29  # reads last AIPS CC table (highest EXTVER)
     else
         @warn "test file not found, skipping: J0840-5732_X_2010_03_11_dew_map.fits"
     end
 end
 
-@testitem "img stacked" begin
+@testitem "img stacked" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using StaticArrays
     using Statistics
     using AxisKeys
-    cd(dirname(@__FILE__))
 
-    img = VLBI.load("./data/map_stacked.fits", read_data=true)
+    img = VLBI.load(testdata("pkg-data/map_stacked.fits"), read_data=true)
     KA = KeyedArray(img)
     @test size(KA) == (512, 512)
     @test maximum(KA) ≈ 0.5073718945185344
@@ -172,15 +203,15 @@ end
     bm = beam(img)
     @test fwhm_min(bm) == fwhm_max(bm)
 
-    @test_broken mod = VLBI.load(MultiComponentModel, "./data/map_stacked.fits")
+    @test_broken mod = VLBI.load(MultiComponentModel, testdata("pkg-data/map_stacked.fits"))
 end
 
-@testitem "img clean/residual/combined" begin
+@testitem "img clean/residual/combined" tags=[:external_data] setup=[TestData] begin
     using RectiGrids, AxisKeysExtra, Interpolations
     using Unitful, UnitfulAngles, UnitfulAstro
     using StaticArrays
 
-    img = VLBI.load("./data/map.fits")
+    img = VLBI.load(testdata("pkg-data/map.fits"))
     nativebeam = Beam(img)
     newbeam = Beam(CircularGaussian, σ = 5u"mas")
     @test with_axiskeys(grid)(img) |> size == (512, 512)
@@ -213,14 +244,13 @@ end
     end
 end
 
-@testitem "img nonstandard header names" begin
+@testitem "img nonstandard header names" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using StaticArrays
     using Statistics
     using AxisKeys
-    cd(dirname(@__FILE__))
 
-    img = VLBI.load("./data/sampling_mean.fits", read_data=true)
+    img = VLBI.load(testdata("pkg-data/sampling_mean.fits"), read_data=true)
     KA = KeyedArray(img)
     @test size(KA) == (256, 256)
     @test maximum(KA) ≈ 0.0022970616631588308
@@ -229,14 +259,13 @@ end
     @test_throws "key \"BMAJ\" not found" beam(img)
 end
 
-@testitem "img strange units" begin
+@testitem "img strange units" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using StaticArrays
     using Statistics
     using AxisKeys
-    cd(dirname(@__FILE__))
 
-    p = "./data/M87_EHT_2018_3644_b3.fits"
+    p = testdata("pkg-data/M87_EHT_2018_3644_b3.fits")
     if !isfile(p)
         @warn "test file not found, skipping" p
     else
@@ -250,7 +279,7 @@ end
     end
 end
 
-@testitem "uvf simple" begin
+@testitem "uvf simple" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
     using VLBIFiles.Uncertain
@@ -258,9 +287,8 @@ end
     using StaticArrays
     using DataManipulation
     using Tables
-    cd(dirname(@__FILE__))
 
-    uv = VLBI.load(VLBI.UVData, "./data/vis.fits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
     @test uv.header.object == "J1033+6051"
     @test Date(uv.header) === Date(2010, 12, 24)
     @test uv.header.stokes == [:RR, :LL, :RL, :LR]
@@ -294,16 +322,15 @@ end
     @test VLBI.visibility(tbl[12345]) == (0.48758677f0 - 0.09014242f0im) ±ᵤ 0.040410895f0
 end
 
-@testitem "uvf antenna polarization" begin
+@testitem "uvf antenna polarization" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
     using VLBIFiles.Uncertain
     using Statistics
     using StaticArrays
     using DataManipulation
-    cd(dirname(@__FILE__))
 
-    uv = VLBI.load(VLBI.UVData, "./data/vis.fits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
     antarr = only(uv.ant_arrays)
     @test antarr[2].name == :FD
     @test antarr[2].poltypes == (:R, :L)
@@ -325,9 +352,8 @@ end
     @test all(a -> a.feed_offsets == (0.0, 0.0), values(antarr.antennas))
 end
 
-@testitem "FITS-IDI ANTENNA HDU per-antenna polarization (BP276A)" begin
-    path = get(ENV, "VLBIFILES_TEST_BP276A",
-        "/Users/aplavin/work/galactic_scatter/2005+403/data/BP276/VLBA_BP276A_bp276aLband_BIN0_SRC0_0_260120T001116.idifits")
+@testitem "FITS-IDI ANTENNA HDU per-antenna polarization (BP276A)" tags=[:external_data, :local_bigdata] begin
+    path = "/Users/aplavin/work/galactic_scatter/2005+403/data/BP276/VLBA_BP276A_bp276aLband_BIN0_SRC0_0_260120T001116.idifits"
     if !isfile(path)
         @info "Skipping BP276A test, file not found: $path"
     else
@@ -367,13 +393,13 @@ end
     @test a2.feed_offsets == (deg2rad(45.0), deg2rad(135.0))
 end
 
-@testitem "closures calculations" begin
+@testitem "closures calculations" tags=[:external_data] setup=[TestData] begin
     # using VLBIDataExtra: read_uvtbl, closures_a_single, closures_a_all, closures_p_single, closures_p_all
     # import VLBIDataExtra: VLBIData
     using DataManipulation
     using VLBIFiles.Uncertain
 
-    file = joinpath(dirname(pathof(VLBIFiles)), "../test/data/vis.fits")
+    file = testdata("pkg-data/vis.fits")
     uvtbl_raw = VLBI.load(file) |> uvtable
     uvtbl = filter(r -> r.stokes ∈ (:RR, :LL), uvtbl_raw)
 
@@ -409,14 +435,13 @@ end
 end
 
 
-@testitem "uvf average by frequency" begin
+@testitem "uvf average by frequency" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using VLBIFiles.Uncertain
     using Statistics
     using DataManipulation
-    cd(dirname(@__FILE__))
 
-    uv = VLBI.load(VLBI.UVData, "./data/vis.fits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
     tbl = filter(r -> r.stokes ∈ (:RR, :LL), uvtable(uv))
 
     avg = VLBI.average_data(VLBI.ByFrequency(), tbl)
@@ -437,16 +462,15 @@ end
     @test Set(avg.stokes) == Set([:RR, :LL])
 end
 
-@testitem "uvf multichannel" begin
+@testitem "uvf multichannel" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
     using VLBIFiles.Uncertain
     using Statistics
     using StaticArrays
     using Tables
-    cd(dirname(@__FILE__))
 
-    uv = VLBI.load(VLBI.UVData, "./data/vis_multichan.vis")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis_multichan.vis"))
     @test length(uv.freq_windows) == 8
     @test VLBIFiles.frequencies(uv.freq_windows[1]) == (4.600990208e9:500000.0:4.608490208e9)u"Hz"
     df = uvtable(uv)
@@ -462,7 +486,7 @@ end
     @test map(typeof, res) == map(typeof, target)
 end
 
-@testitem "uvf EHT 1" begin
+@testitem "uvf EHT 1" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
     using VLBIFiles.Uncertain
@@ -470,9 +494,8 @@ end
     using StaticArrays
     using Tables
     using SkyCoords
-    cd(dirname(@__FILE__))
 
-    uv = VLBI.load(VLBI.UVData, "./data/hops_3600_OJ287_LO+HI.medcal_dcal_full.uvfits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/hops_3600_OJ287_LO+HI.medcal_dcal_full.uvfits"))
     @test length(uv.freq_windows) == 2
     df = uvtable(uv)
     target = (
@@ -489,7 +512,7 @@ end
     @test ICRSCoords(uv) ≈ ICRSCoords(133.703645547231|>deg2rad, 20.10851132763757|>deg2rad)
 end
 
-@testitem "uvf EHT 2" begin
+@testitem "uvf EHT 2" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
     using VLBIFiles.Uncertain
@@ -497,9 +520,8 @@ end
     using StaticArrays
     using Tables
     using SkyCoords
-    cd(dirname(@__FILE__))
 
-    uv = VLBI.load(VLBI.UVData, "./data/SR1_3C279_2017_101_hi_hops_netcal_StokesI.uvfits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/SR1_3C279_2017_101_hi_hops_netcal_StokesI.uvfits"))
     @test length(uv.freq_windows) == 1
     df = uvtable(uv)
     target = (
@@ -516,16 +538,15 @@ end
     @test ICRSCoords(uv) ≈ ICRSCoords(194.0465273618698|>deg2rad, -5.789312447441949|>deg2rad)
 end
 
-@testitem "uvf EHT 3" begin
+@testitem "uvf EHT 3" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
     using Statistics
     using StaticArrays
     using Tables
     using SkyCoords
-    cd(dirname(@__FILE__))
 
-    uv = VLBI.load(VLBI.UVData, "./data/datafile_01-01_230GHz.uvfits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/datafile_01-01_230GHz.uvfits"))
     @test length(uv.freq_windows) == 1
     df = uvtable(uv)
     @test VLBI.visibility(df[1]) ≈ -0.0061733737f0 + 0.052109245f0im
@@ -533,11 +554,9 @@ end
     @test ICRSCoords(uv) ≈ ICRSCoords(187.70595|>deg2rad, 12.39112|>deg2rad)
 end
 
-@testitem "uvtable fitsidi" begin
+@testitem "uvtable fitsidi" tags=[:external_data] setup=[TestData] begin
     using AxisKeys
-    cd(dirname(@__FILE__))
-    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
-    uv = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
     t = uvtable(uv)
     @test length(t) == 128000               # 1000 records × 32 channels × 4 stokes, all weights > 0
     @test isconcretetype(eltype(t))
@@ -546,28 +565,25 @@ end
     @test wt.visibility[2](stokes=:RR, freq=axiskeys(wt.visibility[2],:freq)[1]) ≈ ComplexF32(-0.00033012778, -0.0009707548)
 end
 
-@testitem "sources" begin
+@testitem "sources" tags=[:external_data] setup=[TestData] begin
     using SkyCoords, Dictionaries
-    cd(dirname(@__FILE__))
-    uv = VLBI.load(VLBI.UVData, "./data/vis.fits")        # single-source UVFITS
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))        # single-source UVFITS
     s = VLBIFiles.sources(uv)
     @test s isa Dictionary{Int}
     @test s[1].name == uv.header.object
     @test s[1].coords isa ICRSCoords
-    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
-    uvi = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")   # FITS-IDI, SOURCE HDU id column is `ID_NO.`
+    uvi = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))   # FITS-IDI, SOURCE HDU id column is `ID_NO.`
     si = VLBIFiles.sources(uvi)
     @test si isa Dictionary{Int} && length(si) ≥ 1
     @test first(si).coords isa ICRSCoords
 end
 
-@testitem "FITS IDI small" begin
+@testitem "FITS IDI small" tags=[:external_data] setup=[TestData] begin
     using AxisKeys
     using VLBIFiles: FITSIO
     using Dates
 
-    p = joinpath(@__DIR__, "data", "BL146_1.fits")
-    isfile(p) || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", p)
+    p = testdata("pkg-data/BL146_1.fits")
 
     uvf = VLBI.load(VLBI.UVData, p)
     @test VLBI.load(p) isa VLBI.UVData
@@ -595,7 +611,7 @@ end
     @test uvf.header.date_obs == Date(2007, 8, 23)
 end
 
-@testitem "FITS IDI large" begin
+@testitem "FITS IDI large" tags=[:external_data, :local_bigdata] begin
     using AxisKeys
     using VLBIFiles: FITSIO
     using Dates
@@ -631,7 +647,7 @@ end
     end
 end
 
-@testitem "fitsidi Obit MeerKAT (non-standard axes/antennas)" begin
+@testitem "fitsidi Obit MeerKAT (non-standard axes/antennas)" tags=[:external_data] setup=[TestData] begin
     # Obit-written FITS-IDI (MeerKAT L-band polcal) that deviates from AIPS Memo 114 in four ways:
     #   1. a stray degenerate axis (CTYPE7=' ') beyond the declared MAXIS=6
     #   2. the BAND axis written under the legacy name 'IF'
@@ -644,7 +660,7 @@ end
     using StaticArrays
     using Unitful
 
-    p = joinpath(@__DIR__, "data", "GOALS_GroupS2_Ref59_Cals_Avg.idi")
+    p = testdata("pkg-data/GOALS_GroupS2_Ref59_Cals_Avg.idi")
     if !isfile(p)
         @warn "MeerKAT Obit FITS-IDI fixture not found, skipping" p
     else
@@ -681,12 +697,11 @@ end
     end
 end
 
-@testitem "mmap column read" begin
+@testitem "mmap column read" tags=[:external_data] setup=[TestData] begin
     using VLBIFiles: FITSIO, FITSIO.Libcfitsio, MmapColumn, MmapTableContext
     using AxisKeys
 
-    p = joinpath(@__DIR__, "data", "BL146_1.fits")
-    isfile(p) || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", p)
+    p = testdata("pkg-data/BL146_1.fits")
 
     fits = FITSIO.FITS(p)
     hdu = fits["UV_DATA"]
@@ -815,12 +830,11 @@ end
     close(fits3)
 end
 
-@testitem "uvf NAXIS=6 no IF axis (DDTSUVDATA)" begin
+@testitem "uvf NAXIS=6 no IF axis (DDTSUVDATA)" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
 
-    p = joinpath(@__DIR__, "data", "DDTSUVDATA.fits")
-    isfile(p) || download("https://fits.gsfc.nasa.gov/samples/DDTSUVDATA.fits", p)
+    p = testdata("pkg-data/DDTSUVDATA.fits")
 
     uv = VLBI.load(VLBI.UVData, p)
     @test uv.header.date_obs == Date(1984, 1, 29)
@@ -836,13 +850,12 @@ end
     @test length(tbl) > 0
 end
 
-@testitem "uvf NAXIS=6 no IF axis (ATCA)" begin
+@testitem "uvf NAXIS=6 no IF axis (ATCA)" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
     using AxisKeys
 
-    p = joinpath(@__DIR__, "data", "0332-391.uvfits")
-    isfile(p) || download("https://github.com/astro-informatics/purify/raw/development/data/atca/0332-391.uvfits", p)
+    p = testdata("pkg-data/0332-391.uvfits")
 
     uv = VLBI.load(VLBI.UVData, p)
     @test uv.header.date_obs == Date(2001, 5, 20)
@@ -867,12 +880,11 @@ end
     @test length(tbl) > 0
 end
 
-@testitem "uvf linear polarization (MWA)" begin
+@testitem "uvf linear polarization (MWA)" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
 
-    p = joinpath(@__DIR__, "data", "mwa_1061316296.uvfits")
-    isfile(p) || download("https://github.com/RadioAstronomySoftwareGroup/rasg-datasets/raw/v0.0.4/visibility_data/MWA/1061316296.uvfits", p)
+    p = testdata("pkg-data/mwa_1061316296.uvfits")
 
     uv = VLBI.load(VLBI.UVData, p)
     @test uv.header.stokes == [:XX, :YY, :XY, :YX]
@@ -888,12 +900,11 @@ end
     @test length(tbl) == 0
 end
 
-@testitem "uvf NAXIS=6 linear pol (PAPER)" begin
+@testitem "uvf NAXIS=6 linear pol (PAPER)" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
 
-    p = joinpath(@__DIR__, "data", "paper_zen.uvfits")
-    isfile(p) || download("https://github.com/RadioAstronomySoftwareGroup/rasg-datasets/raw/v0.0.4/visibility_data/PAPER/zen.2456865.60537.xy.uvcRREAAM.uvfits", p)
+    p = testdata("pkg-data/paper_zen.uvfits")
 
     uv = VLBI.load(VLBI.UVData, p)
     @test uv.header.stokes == [:XY]
@@ -909,25 +920,24 @@ end
     @test length(tbl) > 0
 end
 
-@testitem "difmap model" begin
+@testitem "difmap model" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
-    cd(dirname(@__FILE__))
 
-    mod = VLBI.load("./data/difmap_model.mod")
+    mod = VLBI.load(testdata("pkg-data/difmap_model.mod"))
     @test length(components(mod)) == 4
     @test map(flux, components(mod)) |> collect ≈ [0.522, 0.0217, 0.0176, 0.2145]u"Jy"  rtol=0.01
     @test map(fwhm_max, components(mod)) |> collect ≈ [0.135, 0.463, 1.99, 0]u"mas"  rtol=0.01
     @test coords(components(mod)[1]) ≈ [-0.000662, -0.00123]u"mas" rtol=0.01
 
-    mod_empty = VLBI.load("./data/difmap_model_empty.mod")
+    mod_empty = VLBI.load(testdata("pkg-data/difmap_model_empty.mod"))
     @test isempty(components(mod_empty))
 
-    mod_clean = VLBI.load("./data/difmap_model_clean.mod")
+    mod_clean = VLBI.load(testdata("pkg-data/difmap_model_clean.mod"))
     @test length(components(mod_clean)) == 631
     @test isconcretetype(eltype(components(mod_clean)))
     @test eltype(components(mod_clean)) <: Point
 
-    mod_map = VLBI.load(MultiComponentModel, "./data/map.fits")
+    mod_map = VLBI.load(MultiComponentModel, testdata("pkg-data/map.fits"))
 
     tmpf = tempname()
     VLBI.save(tmpf, mod)
@@ -988,11 +998,10 @@ end
 #     end
 # end
 
-@testitem "frequency correctness CRPIX=1" begin
+@testitem "frequency correctness CRPIX=1" tags=[:external_data] setup=[TestData] begin
     using Unitful
-    cd(dirname(@__FILE__))
 
-    uv = VLBI.load(VLBI.UVData, "./data/vis.fits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
     fw = uv.freq_windows[1]  # nchan=1, width=8MHz
     # With nchan=1 and CRPIX=1, the single channel center IS fw.freq
     @test VLBIFiles.frequencies(fw) ≈ [ustrip(fw.freq)]u"Hz"  rtol=1e-6
@@ -1000,11 +1009,10 @@ end
     @test frequency(fw, :average) ≈ fw.freq  rtol=1e-6
 end
 
-@testitem "frequency correctness CRPIX=1 multichan" begin
+@testitem "frequency correctness CRPIX=1 multichan" tags=[:external_data] setup=[TestData] begin
     using Unitful
-    cd(dirname(@__FILE__))
 
-    uv = VLBI.load(VLBI.UVData, "./data/vis_multichan.vis")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis_multichan.vis"))
     fw = uv.freq_windows[1]  # nchan=16, ch_width=500kHz
     freqs = VLBIFiles.frequencies(fw)
     # First channel center should be at fw.freq (not fw.freq + ch_width/2)
@@ -1014,12 +1022,10 @@ end
     @test freqs[end] ≈ fw.freq + 15 * ch_width  rtol=1e-6
 end
 
-@testitem "frequency correctness CRPIX≠1" begin
+@testitem "frequency correctness CRPIX≠1" tags=[:external_data] setup=[TestData] begin
     using Unitful
-    cd(dirname(@__FILE__))
 
-    p = joinpath(@__DIR__, "data", "BL146_1.fits")
-    isfile(p) || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", p)
+    p = testdata("pkg-data/BL146_1.fits")
 
     uvf = VLBI.load(VLBI.UVData, p)
     fw = uvf.freq_windows[1]  # nchan=8, CRPIX=0.53125
@@ -1074,16 +1080,15 @@ end
     @test !(agg.freq ≈ mean(fw -> fw.freq, [a, b]))            # ≠ mean-of-references (8004 MHz)
 end
 
-@testitem "alist" begin
+@testitem "alist" tags=[:external_data] setup=[TestData] begin
     using Dates
     using Unitful, UnitfulAstro, UnitfulAngles
     using VLBIFiles.Uncertain
     using StaticArrays
     using DataManipulation
-    cd(dirname(@__FILE__))
 
-    df = VLBI.load("./data/alist_v6.fsumm")
-    @test df == VLBI.load(VLBI.Alist, "./data/alist_v6.fsumm")
+    df = VLBI.load(testdata("pkg-data/alist_v6.fsumm"))
+    @test df == VLBI.load(VLBI.Alist, testdata("pkg-data/alist_v6.fsumm"))
     @test length(df) == 318
     @test isconcretetype(eltype(df))
 
@@ -1112,12 +1117,11 @@ end
     @test r1.freq_spec ≈ 228.166197u"GHz"  rtol=1e-4
 end
 
-@testitem "uvf multi-array baselines" begin
+@testitem "uvf multi-array baselines" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using Dates
 
-    p = joinpath(@__DIR__, "data", "J1256-0547_X_2020_10_18_pet_vis.fits")
-    isfile(p) || download("https://astrogeo.org/images/J1256-0547/J1256-0547_X_2020_10_18_pet_vis.fits", p)
+    p = testdata("pkg-data/J1256-0547_X_2020_10_18_pet_vis.fits")
 
     uv = VLBI.load(VLBI.UVData, p)
     @test uv.header.object == "J1256-0547"
@@ -1146,19 +1150,19 @@ end
     @test VLBIFiles.Baseline_from_fits(Float32(266.02), uv.ant_arrays) === VLBI.Baseline((:BR, :SC))  # array 3, ant 10
 end
 
-@testitem "grouphdu double BSCALE/BZERO scaling" begin
+@testitem "grouphdu double BSCALE/BZERO scaling" tags=[:external_data] setup=[TestData] begin
     using VLBIFiles: FITSIO, GroupedHDU
     using VLBIFiles.FITSIO: FITS, read_header, fits_movabs_hdu, fits_get_img_size, fits_assert_ok, libcfitsio
 
     # Read original file (BSCALE=1, BZERO=0)
-    f_orig = FITS("./data/vis.fits")
+    f_orig = FITS(testdata("pkg-data/vis.fits"))
     hdu_orig = GroupedHDU(f_orig.fitsfile, 1)
     result_orig = read(hdu_orig)
     close(f_orig)
 
     # Create modified copy with non-trivial BSCALE/BZERO
     tmpfile = tempname() * ".fits"
-    cp("./data/vis.fits", tmpfile)
+    cp(testdata("pkg-data/vis.fits"), tmpfile)
     f_mod = FITS(tmpfile, "r+")
     FITSIO.fits_movabs_hdu(f_mod.fitsfile, 1)
     status = Ref{Cint}(0)
@@ -1182,18 +1186,18 @@ end
     @test result_mod.DATA ≈ expected
 end
 
-@testitem "grouphdu missing BSCALE keyword" begin
+@testitem "grouphdu missing BSCALE keyword" tags=[:external_data] setup=[TestData] begin
     using VLBIFiles: FITSIO, GroupedHDU
     using VLBIFiles.FITSIO: FITS, read_header, fits_movabs_hdu, fits_get_img_size, fits_assert_ok, libcfitsio
 
     # Read original file
-    f_orig = FITS("./data/vis.fits")
+    f_orig = FITS(testdata("pkg-data/vis.fits"))
     result_orig = read(GroupedHDU(f_orig.fitsfile, 1))
     close(f_orig)
 
     # Create copy with BSCALE removed
     tmpfile = tempname() * ".fits"
-    cp("./data/vis.fits", tmpfile)
+    cp(testdata("pkg-data/vis.fits"), tmpfile)
     f = FITS(tmpfile, "r+")
     FITSIO.fits_movabs_hdu(f.fitsfile, 1)
     status = Ref{Cint}(0)
@@ -1210,19 +1214,19 @@ end
     @test result.DATA == result_orig.DATA
 end
 
-@testitem "grouphdu missing PSCAL/PZERO keywords" begin
+@testitem "grouphdu missing PSCAL/PZERO keywords" tags=[:external_data] setup=[TestData] begin
     using VLBIFiles: FITSIO, GroupedHDU
     using VLBIFiles.FITSIO: FITS, read_header, fits_movabs_hdu, fits_get_img_size, fits_assert_ok, libcfitsio
 
     # Read original file
-    f_orig = FITS("./data/vis.fits")
+    f_orig = FITS(testdata("pkg-data/vis.fits"))
     result_orig = read(GroupedHDU(f_orig.fitsfile, 1))
     close(f_orig)
 
     # Create copy with PSCAL4 and PZERO6 removed
     # vis.fits has PSCAL4=1.0 and PZERO6=0.0, matching FITS defaults
     tmpfile = tempname() * ".fits"
-    cp("./data/vis.fits", tmpfile)
+    cp(testdata("pkg-data/vis.fits"), tmpfile)
     f = FITS(tmpfile, "r+")
     FITSIO.fits_movabs_hdu(f.fitsfile, 1)
     status = Ref{Cint}(0)
@@ -1241,7 +1245,7 @@ end
     @test result.DATA == result_orig.DATA
 end
 
-@testitem "antenna catalog" begin
+@testitem "antenna catalog" tags=[:external_data] setup=[TestData] begin
     using LinearAlgebra
 
     cat = VLBI.ngehtsim_antenna_catalog()
@@ -1264,8 +1268,7 @@ end
     @test 6.3e6 < norm(ali.xyz) < 6.4e6
 
     # cross-check geodetic→ECEF against real ECEF from EHT UVFITS
-    cd(dirname(@__FILE__))
-    uv = VLBI.load(VLBI.UVData, "./data/SR1_3C279_2017_101_hi_hops_netcal_StokesI.uvfits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/SR1_3C279_2017_101_hi_hops_netcal_StokesI.uvfits"))
     fits_smt = only(filter(a -> a.name == :AZ, values(only(uv.ant_arrays).antennas)))
     cat_smt = only(filter(a -> a.name == :SMT, cat))
     @test norm(fits_smt.xyz - cat_smt.xyz) < 100  # meters
@@ -1331,10 +1334,9 @@ end
     @test allocs(we, 2, 2, 100) == 0 && allocs(ws, 2, 2, 100) == 0
 end
 
-@testitem "lazycolumntable groupdata labeling" begin
+@testitem "lazycolumntable groupdata labeling" tags=[:external_data] setup=[TestData] begin
     using AxisKeys
-    cd(dirname(@__FILE__))
-    uv = VLBI.load(VLBI.UVData, "./data/vis.fits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
     cols = VLBIFiles.lazycolumntable(VLBIFiles.GroupedHDU(VLBIFiles.FITS(uv.path).fitsfile, 1))
     nd = cols.DATA[1]
     @test nd isa KeyedArray
@@ -1347,11 +1349,9 @@ end
     @test isconcrete(cols.DATA)                                # concrete eltype (closure over locals)
 end
 
-@testitem "uvtable_wide" begin
+@testitem "uvtable_wide" tags=[:external_data] setup=[TestData] begin
     using AxisKeys, Unitful, StaticArrays, Dates
-    cd(dirname(@__FILE__))
-    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
-    for path in ("./data/vis.fits", "./data/BL146_1.fits")     # UVFITS, FITS-IDI
+    for path in (testdata("pkg-data/vis.fits"), testdata("pkg-data/BL146_1.fits"))     # UVFITS, FITS-IDI
         uv = VLBI.load(VLBI.UVData, path)
         wt = VLBIFiles.uvtable_wide(uv)
         @test propertynames(wt) ⊇ (:baseline, :datetime, :uvw, :source_id, :visibility, :weight)
@@ -1365,10 +1365,9 @@ end
     end
 end
 
-@testitem "coherencymatrices" begin
+@testitem "coherencymatrices" tags=[:external_data] setup=[TestData] begin
     using AxisKeys, StaticArrays
-    cd(dirname(@__FILE__))
-    uv = VLBI.load(VLBI.UVData, "./data/vis.fits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
     wt = VLBIFiles.uvtable_wide(uv)
     mat = wt.visibility[1]
     V = VLBIFiles.coherencymatrices(wt.visibility)           # column: slot computed once
@@ -1399,11 +1398,9 @@ end
     @test (@allocated bench_col(V)) == 0
 end
 
-@testitem "faithful warnings" begin
+@testitem "faithful warnings" tags=[:external_data] setup=[TestData] begin
     using Logging
-    cd(dirname(@__FILE__))
-    isfile("./data/paper_zen.uvfits") || download("https://github.com/RadioAstronomySoftwareGroup/rasg-datasets/raw/v0.0.4/visibility_data/PAPER/zen.2456865.60537.xy.uvcRREAAM.uvfits", "./data/paper_zen.uvfits")
-    uv = VLBI.load(VLBI.UVData, "./data/paper_zen.uvfits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/paper_zen.uvfits"))
     logger = Test.TestLogger()
     Logging.with_logger(logger) do
         VLBIFiles.uvtable_wide(uv)
@@ -1412,28 +1409,25 @@ end
     @test n == 1
 end
 
-@testitem "prefetch!" begin
-    cd(dirname(@__FILE__))
-    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
+@testitem "prefetch!" tags=[:external_data] setup=[TestData] begin
     # FITS-IDI: MmapColumn (table) + a mapview-wrapped column (FLUX)
-    uvi = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
+    uvi = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
     coli = VLBIFiles.lazycolumntable(VLBIFiles.FITS(uvi.path)["UV_DATA"])
     @test VLBIFiles.prefetch!(coli.BASELINE, 1:10) === nothing          # MmapColumn leaf
     @test VLBIFiles.prefetch!(coli.FLUX, 1:10) === nothing              # mapview over MmapColumn → recursive unwrap
     @test VLBIFiles.prefetch!(VLBIFiles.uvtable_wide(uvi).visibility, 1:10) === nothing  # L1 mapview chain
     # UVFITS: MmapGroupColumn + DATA mapview
-    uv = VLBI.load(VLBI.UVData, "./data/vis.fits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
     colu = VLBIFiles.lazycolumntable(VLBIFiles.GroupedHDU(VLBIFiles.FITS(uv.path).fitsfile, 1))
     @test VLBIFiles.prefetch!(colu.BASELINE, 1:10) === nothing          # MmapGroupColumn leaf
     @test VLBIFiles.prefetch!(colu.DATA, 1:10) === nothing              # mapview over MmapGroupColumn
     @test VLBIFiles.prefetch!(VLBIFiles.uvtable_wide(uv).visibility, 1:10) === nothing
 end
 
-@testitem "UV_DATA axis order" begin
+@testitem "UV_DATA axis order" tags=[:external_data] setup=[TestData] begin
     using VLBIFiles: FITSIO
 
-    p = joinpath(@__DIR__, "data", "BL146_1.fits")
-    isfile(p) || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", p)
+    p = testdata("pkg-data/BL146_1.fits")
     ax = FITSIO.FITS(p) do fits
         VLBIFiles.axis_types(FITSIO.read_header(fits["UV_DATA"]))
     end
@@ -1494,12 +1488,10 @@ end
     @test VLBIFiles.parse_fits_date("24/12/10") == Date(1910, 12, 24)   # old DD/MM/YY form
 end
 
-@testitem "FITS-IDI auxiliary tables" begin
+@testitem "FITS-IDI auxiliary tables" tags=[:external_data] setup=[TestData] begin
     using Dates, Unitful, UnitfulAstro, UnitfulAngles, StaticArrays
     using VLBIFiles.FITSIO: FITS
-    cd(dirname(@__FILE__))
-    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
-    uv = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
 
     ν = band_frequencies(uv)
     @test ν ≈ [8.40549, 8.41349, 8.42149, 8.42949]u"GHz"
@@ -1542,7 +1534,7 @@ end
     # take the fast path — no sideband classification at all, every value verbatim from disk
     @test VLBIFiles._corrvers(uv) === nothing
     @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, nothing, "PC_FREQ_1") === nothing
-    FITS("./data/BL146_1.fits") do f
+    FITS(testdata("pkg-data/BL146_1.fits")) do f
         hdu = f["PHASE-CAL"]
         fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
         @test all((1, 2, 100, 241)) do k
@@ -1576,11 +1568,10 @@ end
         reason = "BBC Synth Unlocked")
 end
 
-@testitem "FITS-IDI model tables (BK255AQ)" begin
+@testitem "FITS-IDI model tables (BK255AQ)" tags=[:external_data, :local_bigdata] begin
     using Dates, Unitful, UnitfulAngles, Statistics, StaticArrays
 
-    p = get(ENV, "VLBIFILES_TEST_BK255AQ",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.idifits")
+    p = "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.idifits"
     if !isfile(p)
         @info "Skipping BK255AQ model-table test, file not found: $p"
     else
@@ -1640,12 +1631,11 @@ end
     end
 end
 
-@testitem "FITS-IDI instrumental tables (BK255AQ)" begin
+@testitem "FITS-IDI instrumental tables (BK255AQ)" tags=[:external_data, :local_bigdata] begin
     using Dates, Unitful, UnitfulAstro, Statistics, StaticArrays
     using VLBIFiles.FITSIO: FITS
 
-    p = get(ENV, "VLBIFILES_TEST_BK255AQ",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.idifits")
+    p = "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.idifits"
     if !isfile(p)
         @info "Skipping BK255AQ instrumental-table test, file not found: $p"
     else
@@ -1754,14 +1744,12 @@ end
     @test_throws "NO_POL=2" npol(empt(false), hdr(2))
 end
 
-@testitem "FITS-IDI single-polarization aux tables (NO_POL=1)" begin
+@testitem "FITS-IDI single-polarization aux tables (NO_POL=1)" tags=[:external_data] setup=[TestData] begin
     using Dates, Unitful, UnitfulAstro, StaticArrays
     using VLBIFiles.FITSIO: FITS
 
     # the two-polarization control: every *_2 column is there, as it always was
-    cd(dirname(@__FILE__))
-    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
-    uv2 = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
+    uv2 = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
     @test hasproperty(interferometer_model(uv2), :gdelay_2) && hasproperty(interferometer_model(uv2), :prate_2)
     @test hasproperty(model_comps(uv2), :clock_2)
     @test hasproperty(phase_cal(uv2), :freq_2) && hasproperty(phase_cal(uv2), :pcal_2)
@@ -1772,12 +1760,10 @@ end
     # alone — there is no *_2 column to read. Three real ones, covering all five per-polarization
     # readers: two single-pol difx2fits products (model tables) and one VLBA hardware-correlator VSOP
     # file (the instrumental ones).
-    root = get(ENV, "VLBIFILES_TEST_SINGLEPOL",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging")
-    pl, pk, pv = joinpath(root, "astrogeo", "leotest+1.5us.fits"), joinpath(root, "misc", "K08161.0.FITS"),
-                 joinpath(root, "vsop", "v050c.fits.1-8")
+    pl, pk, pv = testdata("astrogeo/leotest+1.5us.fits"), testdata("misc/K08161.0.FITS"),
+                 testdata("vsop/v050c.fits.1-8")
     if !isfile(pl) || !isfile(pk) || !isfile(pv)
-        @info "Skipping single-polarization aux-table test, files not found in: $root"
+        @info "Skipping single-polarization aux-table test, files not found in: $(testdata())"
     else
         # ── leotest+1.5us (DiFX, 16 bands, RR only): the model tables ────────────────────────────
         uv = VLBI.load(VLBI.UVData, pl)
@@ -1975,12 +1961,13 @@ end
     @test all(t -> fs[t, 2] == fr[3 - t, 2] && vs[t, 2] == conj(m[3 - t, 2]), 1:2)
 end
 
-@testitem "FITS-IDI lower-sideband acceptance (BL178AC)" begin
+@testitem "FITS-IDI lower-sideband acceptance (BL178AC)" tags=[:external_data] setup=[TestData] begin
     using Dates, Unitful, Statistics, AxisKeys
     using VLBIFiles.FITSIO: FITS
 
-    p = get(ENV, "VLBIFILES_TEST_BL178AC",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/tracks/BL178AC/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.idifits")
+    # the published excerpt keeps this scan and every auxiliary table verbatim, so every assertion
+    # below holds on it exactly as on the 5.9 GB original it was cut from
+    p = testdata("vlba-difx/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.excerpt.idifits")
     if !isfile(p)
         @info "Skipping BL178AC lower-sideband acceptance test, file not found: $p"
     else
@@ -2042,7 +2029,7 @@ end
     end
 end
 
-@testitem "FITS-IDI lower-sideband acceptance, DiFX 2.1 (BL178AL)" begin
+@testitem "FITS-IDI lower-sideband acceptance, DiFX 2.1 (BL178AL)" tags=[:external_data] setup=[TestData] begin
     using Dates, Unitful, Statistics, AxisKeys
     using VLBIFiles.FITSIO: FITS
 
@@ -2058,8 +2045,9 @@ end
     # give the same tone-pair delays (the DiFX ≤ 2.0.1 pair of bugs cancels in that statistic). Only
     # the tone PHASE tells them apart, and only against the other sideband — which is what the
     # correlation test below measures, coming out at the exact mirror of BL178AC's.
-    p = get(ENV, "VLBIFILES_TEST_BL178AL",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/difx21/VLBA_BL178AL_bl178al_BIN0_SRC0_0_120712T141309.idifits")
+    # as for BL178AC: the excerpt carries the whole scan and every table verbatim, so the
+    # assertions read the same values as on the 5.0 GB original
+    p = testdata("vlba-difx/VLBA_BL178AL_bl178al_BIN0_SRC0_0_120712T141309.excerpt.idifits")
     if !isfile(p)
         @info "Skipping BL178AL DiFX 2.1 lower-sideband acceptance test, file not found: $p"
     else
@@ -2137,7 +2125,7 @@ end
     end
 end
 
-@testitem "PHASE-CAL single-tone lower-sideband bands (bw089)" begin
+@testitem "PHASE-CAL single-tone lower-sideband bands (bw089)" tags=[:external_data] setup=[TestData] begin
     using Unitful, StaticArrays
     using VLBIFiles.FITSIO: FITS
 
@@ -2146,8 +2134,7 @@ end
     # PCCOR's descending-PC_FREQ detector can physically never fire and nothing in the file — nor in
     # any file of this shape — can pin the phase sense. The values are returned as they are on disk,
     # with a warning saying so, instead of the version error a one-tone file could never answer.
-    p = get(ENV, "VLBIFILES_TEST_BW089",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/astrogeo/2008_05_04_bw089_03.fits")
+    p = testdata("astrogeo/2008_05_04_bw089_03.fits")
     if !isfile(p)
         @info "Skipping bw089 single-tone PHASE-CAL test, file not found: $p"
     else
@@ -2173,7 +2160,7 @@ end
     end
 end
 
-@testitem "PHASE-CAL DiFX-ra writer (raes03v)" begin
+@testitem "PHASE-CAL DiFX-ra writer (raes03v)" tags=[:external_data] setup=[TestData] begin
     using Unitful, Statistics, StaticArrays
     using VLBIFiles.FITSIO: FITS
 
@@ -2181,8 +2168,7 @@ end
     # used to refuse its lower-sideband PHASE-CAL bands outright. The branch forked before the DiFX 2.1
     # fixes of 2012-05 and did not carry them, which this file (correlated 2012-12) shows directly —
     # see `_tone_sideband_ops` for the statistics. It is therefore the DiFX ≤ 2.0.1 class, `:values`.
-    p = get(ENV, "VLBIFILES_TEST_RAES03V",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/astrogeo/2012_04_17_raes03v_C_01.excerpt.fits")
+    p = testdata("astrogeo/2012_04_17_raes03v_C_01.excerpt.fits")
     if !isfile(p)
         @info "Skipping DiFX-ra PHASE-CAL test, file not found: $p"
     else
@@ -2224,13 +2210,12 @@ end
     end
 end
 
-@testitem "PHASE-CAL all-upper-sideband fast path (BL286BC)" begin
+@testitem "PHASE-CAL all-upper-sideband fast path (BL286BC)" tags=[:external_data, :local_bigdata] begin
     using Dates, Unitful, StaticArrays
     using VLBIFiles.FITSIO: FITS
 
     # DiFX 2.8.1, i.e. the era that never writes SIDEBAND = -1: nothing is classified, nothing moves.
-    p = get(ENV, "VLBIFILES_TEST_BL286BC",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/tracks/BL286BC/VLBA_BL286BC_bl286bc_BIN0_SRC0_0_240220T165900.idifits")
+    p = "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/tracks/BL286BC/VLBA_BL286BC_bl286bc_BIN0_SRC0_0_240220T165900.idifits"
     if !isfile(p)
         @info "Skipping BL286BC PHASE-CAL fast-path test, file not found: $p"
     else
@@ -2255,14 +2240,13 @@ end
     end
 end
 
-@testitem "FITS-IDI LBA file, no PHASE-CAL table (V389B)" begin
+@testitem "FITS-IDI LBA file, no PHASE-CAL table (V389B)" tags=[:external_data, :local_bigdata] begin
     using Dates, Unitful
 
     # DiFX 1.5.4 with a lower-sideband band, but no PHASE-CAL table at all: nothing to classify, and
     # the missing-table error is the same as it ever was. Its UV_DATA LSB band is all zeros, so only
     # the metadata is worth asserting here.
-    p = get(ENV, "VLBIFILES_TEST_V389B",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/misc/lba/V389B.0.FITS")
+    p = "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/misc/lba/V389B.0.FITS"
     if !isfile(p)
         @info "Skipping V389B test, file not found: $p"
     else
@@ -2278,16 +2262,16 @@ end
     end
 end
 
-@testitem "UVFITS FQ sign conventions (real files)" begin
+@testitem "UVFITS FQ sign conventions (real files)" tags=[:external_data] setup=[TestData] begin
     using Unitful
 
     # AIPS TABFQ: an IF descends iff CH WIDTH < 0 or SIDEBAND < 0 -- AIPS itself always writes
     # SIDEBAND = +1 and keeps the direction in the sign of CH WIDTH. These real files cover the
-    # combinations; they are too large to commit, so each is only checked when present.
-    root = get(ENV, "VLBIFILES_TEST_FQSIGN",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/misc")
+    # combinations. Three of them were too large to publish whole, so the test-data repository
+    # carries `.excerpt` copies: fewer visibility groups, every table (`AIPS FQ` included) verbatim,
+    # which is all these assertions read.
     function withfile(f, rel)
-        p = joinpath(root, rel)
+        p = testdata(rel)
         if isfile(p)
             f(p)
         else
@@ -2297,7 +2281,7 @@ end
 
     # GMRT GVFITS, lower sideband: CH WIDTH = -125000, TOTAL BANDWIDTH = +1.6e7, SIDEBAND = +1.
     # Reference axis from AIPS TABFQ (casacore and pyuvdata agree): step -125000 Hz.
-    withfile("gmrt/05BBA01_VENUS22.LTA_LL.1FITS.fits") do p
+    withfile("misc/05BBA01_VENUS22.LTA_LL.1FITS.excerpt.fits") do p
         fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
         @test fw.sideband == -1
         @test fw.nchan == 128
@@ -2309,7 +2293,7 @@ end
     end
 
     # ...and its ascending twin from the same observation: unchanged by the sign rule.
-    withfile("gmrt/05BBA01_VENUS22.LTB_LL.1FITS.fits") do p
+    withfile("misc/05BBA01_VENUS22.LTB_LL.1FITS.excerpt.fits") do p
         fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
         @test fw.sideband == 1
         @test fw.nchan == 128
@@ -2321,7 +2305,7 @@ end
 
     # SMA MIR: CH WIDTH < 0 and TOTAL BANDWIDTH < 0 and SIDEBAND = -1. The negative total bandwidth
     # used to give a negative nchan and throw from `frequencies`.
-    withfile("mm/sma_masses/Per35.SWARM.1.3mm.s1.lsb.1.151006.uvfits") do p
+    withfile("misc/sma_masses/Per35.SWARM.1.3mm.s1.lsb.1.151006.uvfits") do p
         fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
         @test fw.sideband == -1
         @test fw.nchan == 1024
@@ -2330,7 +2314,7 @@ end
         @test issorted(frq, rev=true)
         @test frq[1] - frq[end] ≈ fw.width * (fw.nchan - 1) / fw.nchan
     end
-    withfile("mm/sma_masses/SVS13C.sub.SWARM.lsb.s3.170127.uvfits") do p
+    withfile("misc/sma_masses/SVS13C.sub.SWARM.lsb.s3.170127.excerpt.uvfits") do p
         fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
         @test fw.sideband == -1
         @test fw.nchan == 16384
@@ -2339,7 +2323,7 @@ end
 
     # CARMA via casacore: CH WIDTH < 0, SIDEBAND = -1, TOTAL BANDWIDTH > 0. Already read as descending
     # before the fix -- the rule is OR, not XOR, so it must stay descending.
-    withfile("mm/casatestdata/mirsplit.UVFITS") do p
+    withfile("misc/mirsplit.excerpt.UVFITS") do p
         fws = VLBI.load(VLBI.UVData, p).freq_windows
         @test length(fws) == 16
         @test all(fw -> fw.sideband == -1 && fw.nchan == 39, fws)
@@ -2347,7 +2331,7 @@ end
     end
 end
 
-@testitem "FITS-IDI zero-based COMPLEX axis (JIVE)" begin
+@testitem "FITS-IDI zero-based COMPLEX axis (JIVE)" tags=[:external_data] setup=[TestData] begin
     using Unitful, Statistics, AxisKeys
     using VLBIFiles.FITSIO: FITS, read_header
 
@@ -2356,11 +2340,9 @@ end
     # fixes the ELEMENT ORDER of that axis (real, imaginary, weight), not its coordinate numbering, so
     # the components are identified by position; AIPS FITLD reads both spellings the same way. Both
     # files below are real observations from the EVN archive and cover the two JIVE correlators.
-    root = get(ENV, "VLBIFILES_TEST_JIVE",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/jive")
-    pn, pe = joinpath(root, "n09q2_1_1-shortened.IDI1"), joinpath(root, "ep075f_WSRT.IDI1")
+    pn, pe = testdata("jive/n09q2_1_1-shortened.IDI1"), testdata("jive/ep075f_WSRT.IDI1")
     if !isfile(pn) || !isfile(pe)
-        @info "Skipping JIVE zero-based COMPLEX axis test, files not found in: $root"
+        @info "Skipping JIVE zero-based COMPLEX axis test, files not found in: $(testdata("jive"))"
     else
         # ── SFXC (EVN, 43 GHz, 8 bands x 16 channels, LL only): the plain reading test ────────────
         uv = VLBI.load(VLBI.UVData, pn)
@@ -2429,14 +2411,12 @@ end
     end
 end
 
-@testitem "blank FLAG placeholder rows (DZB)" begin
+@testitem "blank FLAG placeholder rows (DZB)" tags=[:external_data] setup=[TestData] begin
     # The DZB FLAG table of every JIVE file holds exactly one row, and that row is the file's blank
     # fill showing through: every integer field is 0x20202020 = 538976288 (four ASCII blanks),
     # TIMERANG is the same bit pattern read as Float32 (1.36e-19), REASON is blank. It is an
     # uninitialised placeholder, not a flag, and it is skipped with a warning.
-    root = get(ENV, "VLBIFILES_TEST_JIVE",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/jive")
-    p = joinpath(root, "ep075f_WSRT.IDI1")
+    p = testdata("jive/ep075f_WSRT.IDI1")
     if !isfile(p)
         @info "Skipping DZB blank FLAG test, file not found: $p"
     else
@@ -2447,8 +2427,7 @@ end
     end
 
     # a real flag table of the same era is untouched, and reads without any warning at all
-    pb = get(ENV, "VLBIFILES_TEST_BW089",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/astrogeo/2008_05_04_bw089_03.fits")
+    pb = testdata("astrogeo/2008_05_04_bw089_03.fits")
     if !isfile(pb)
         @info "Skipping bw089 flags test, file not found: $pb"
     else
@@ -2458,12 +2437,10 @@ end
     end
 
     # ...as is the committed file whose per-band rows go through the widening path
-    cd(dirname(@__FILE__))
-    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
-    @test length(@test_warn "widened" flags(VLBI.load(VLBI.UVData, "./data/BL146_1.fits"))) == 1058
+    @test length(@test_warn "widened" flags(VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits")))) == 1058
 end
 
-@testitem "RDATE fallback to ARRAY_GEOMETRY" begin
+@testitem "RDATE fallback to ARRAY_GEOMETRY" tags=[:external_data] setup=[TestData] begin
     using Dates
     using VLBIFiles.FITSIO: FITS, FITSHeader, read_header, get_comment
 
@@ -2472,10 +2449,8 @@ end
     # where §3.2 makes it mandatory. Taking it from there is exact rather than a guess: on all twelve
     # FITS-IDI files at hand (difx2fits 1.5.4 through 2.9.0, the VLBA hardware correlator, DZB, SFXC,
     # e-MERLIN) every table's RDATE equals the ARRAY_GEOMETRY one, verbatim.
-    cd(dirname(@__FILE__))
-    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
-    uv = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
-    hdr = FITS("./data/BL146_1.fits") do f
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
+    hdr = FITS(testdata("pkg-data/BL146_1.fits")) do f
         # the empirical claim itself, on a file that does write RDATE everywhere
         rdates = unique(read_header(f[i])["RDATE"] for i in 1:length(f) if haskey(read_header(f[i]), "RDATE"))
         @test rdates == ["2007-08-23"]
@@ -2489,9 +2464,7 @@ end
 
     # ...and the file the fallback exists for: DZB writes no RDATE in any table header, so its FLAG
     # and SYSTEM_TEMPERATURE tables are datable only through ARRAY_GEOMETRY.
-    root = get(ENV, "VLBIFILES_TEST_JIVE",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/jive")
-    p = joinpath(root, "ep075f_WSRT.IDI1")
+    p = testdata("jive/ep075f_WSRT.IDI1")
     if !isfile(p)
         @info "Skipping DZB RDATE fallback test, file not found: $p"
     else
@@ -2504,13 +2477,12 @@ end
     end
 end
 
-@testitem "duplicated table names (e-MERLIN)" begin
+@testitem "duplicated table names (e-MERLIN)" tags=[:external_data] setup=[TestData] begin
     # `fits[extname]` answers with the FIRST HDU of that name and says nothing about the others, so a
     # file that repeats a table name is read as its first copy alone. Real files do repeat one: this
     # e-MERLIN FITS-IDI holds TWO UV_DATA HDUs of 63 rows each, i.e. half the visibilities would go
     # missing silently. Every named-table lookup refuses such a file instead.
-    p = get(ENV, "VLBIFILES_TEST_EMERLIN",
-        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/misc/emerlin_multiuv.IDI1")
+    p = testdata("misc/emerlin_multiuv.IDI1")
     if !isfile(p)
         @info "Skipping duplicated table name test, file not found: $p"
     else
@@ -2519,9 +2491,7 @@ end
     end
 
     # ...and a file with one HDU per table name reads exactly as before
-    cd(dirname(@__FILE__))
-    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
-    uv = VLBI.load(VLBI.UVData, "./data/BL146_1.fits")
+    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
     @test length(VLBIFiles.uvtable_wide(uv)) == 1000
     @test length(system_temperature(uv)) == 398
 end

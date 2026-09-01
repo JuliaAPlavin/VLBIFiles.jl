@@ -1,4 +1,4 @@
-@testitem "UVFITS lazy random-groups reader vs eager" begin
+@testitem "UVFITS lazy random-groups reader vs eager" tags=[:external_data] setup=[TestData] begin
     using VLBIFiles: FITSIO
 
     fixtures = [
@@ -10,17 +10,8 @@
         "paper_zen.uvfits",
     ]
 
-    # Fixtures not committed to the repo are fetched on demand (testitems run isolated,
-    # so each must ensure its own data rather than rely on a sibling having downloaded it).
-    urls = Dict(
-        "0332-391.uvfits" => "https://github.com/astro-informatics/purify/raw/development/data/atca/0332-391.uvfits",
-        "mwa_1061316296.uvfits" => "https://github.com/RadioAstronomySoftwareGroup/rasg-datasets/raw/v0.0.4/visibility_data/MWA/1061316296.uvfits",
-        "paper_zen.uvfits" => "https://github.com/RadioAstronomySoftwareGroup/rasg-datasets/raw/v0.0.4/visibility_data/PAPER/zen.2456865.60537.xy.uvcRREAAM.uvfits",
-    )
-
     for fname in fixtures
-        path = joinpath(pkgdir(VLBIFiles), "test", "data", fname)
-        (isfile(path) || !haskey(urls, fname)) || download(urls[fname], path)
+        path = testdata("pkg-data", fname)
         @testset "$fname" begin
             # Eager path (existing)
             eager = FITSIO.FITS(path) do f
