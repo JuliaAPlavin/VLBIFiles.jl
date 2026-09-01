@@ -1791,8 +1791,9 @@ end
 
 @testitem "CORRVERS parsing (unit)" begin
     v = VLBIFiles._difx_version
-    # the four real files this reader is checked against
+    # the five real files this reader is checked against
     @test v("DIFX-2.0.1") == v"2.0.1"        # BL178AC
+    @test v("DIFX-2.1") == v"2.1"            # BL178AL and BL178AT — the release that fixed both bugs
     @test v("DiFX-1.5.4") == v"1.5.4"        # V389B — difx2fits of that era spelled it this way
     @test v("DIFX-2.8.1") == v"2.8.1"        # BL286BC
     @test v("DIFX-2.9.0") == v"2.9.0"        # BK255AQ
@@ -1954,6 +1955,101 @@ end
               wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)) for k in ks, b in 1:8]
         δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:8])
         @test all(b -> cor(δ[:, b], δ[:, b + 1]) > 0.9, 1:2:7)     # LSB vs USB of the same BBC pair
+    end
+end
+
+@testitem "FITS-IDI lower-sideband acceptance, DiFX 2.1 (BL178AL)" begin
+    using Dates, Unitful, Statistics, AxisKeys
+    using VLBIFiles.FITSIO: FITS
+
+    # The other half of the DiFX 2.1 story, and the reason the version gate exists. BL178AL is the
+    # SAME experiment and setup as BL178AC (MOJAVE, VLBA 15 GHz, 8 IFs alternating LSB/USB, 16×0.5 MHz)
+    # correlated six months later with DiFX 2.1 instead of 2.0.1 — so the two files differ in the
+    # writer and in nothing else. And they come out on OPPOSITE conventions:
+    #
+    #   UV_DATA    both baseband — the LSB visibilities need conjugating, as on every writer
+    #   PHASE-CAL  BL178AC conjugated + tone-reversed (`:values`), BL178AL clean (`:none`)
+    #
+    # No property of the PHASE-CAL table separates the two: both write ascending PC_FREQ, and both
+    # give the same tone-pair delays (the DiFX ≤ 2.0.1 pair of bugs cancels in that statistic). Only
+    # the tone PHASE tells them apart, and only against the other sideband — which is what the
+    # correlation test below measures, coming out at the exact mirror of BL178AC's.
+    p = get(ENV, "VLBIFILES_TEST_BL178AL",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/difx21/VLBA_BL178AL_bl178al_BIN0_SRC0_0_120712T141309.idifits")
+    if !isfile(p)
+        @info "Skipping BL178AL DiFX 2.1 lower-sideband acceptance test, file not found: $p"
+    else
+        uv = VLBI.load(VLBI.UVData, p)
+        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
+        @test VLBIFiles._corrvers(uv) == "DIFX-2.1"
+        nchan = 16
+
+        # ── PHASE-CAL: nothing is transformed, and the file is returned verbatim ──────────────────
+        pc = phase_cal(uv)
+        @test length(pc) == 16751
+        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 8), pc.freq_1, "DIFX-2.1", "PC_FREQ_1") ==
+              fill(:none, 8)                                        # every band, LSB ones included
+        @test all(m -> issorted(m[:, 1]) && issorted(m[:, 2]), pc.freq_1)   # ascending as written
+        @test pc.freq_1 == pc.freq_2
+        FITS(p) do f
+            hdu = f["PHASE-CAL"]
+            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+            @test all((1, 2, 9000, length(pc))) do k
+                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 8) &&
+                    pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 8), reshape(im[:, k], 2, 8))
+            end
+        end
+
+        # ...and that verbatim table is already the physical one. Same statistic as on BL178AC — a
+        # station's instrumental phase wander is common to its whole comb, so the per-IF band-centre
+        # tone phases must correlate POSITIVELY across sidebands — over every antenna and every IF
+        # pair, since single IFs do drop out (BR's IF 7 here). Measured: LSB–USB pairs +0.994 (median
+        # of 144), 97 % positive. Conjugating the LSB tones, as the reader did unconditionally before
+        # the version gate, gives exactly −0.994 — this is the assertion that revert breaks.
+        wrapπ(x) = rem(x, 2π, RoundNearest)
+        sb = map(fw -> fw.sideband, uv.freq_windows)
+        same, cross = Float64[], Float64[]
+        for ant in unique(pc.antenna_no)
+            ks = findall(==(ant), pc.antenna_no)
+            length(ks) < 30 && continue
+            φ = [(z1 = pc.pcal_1[k][1, b]; z2 = pc.pcal_1[k][2, b];
+                  wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)) for k in ks, b in 1:8]
+            δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:8])
+            for i in 1:8, j in i+1:8
+                push!(sb[i] == sb[j] ? same : cross, cor(δ[:, i], δ[:, j]))
+            end
+        end
+        @test length(cross) == 144 && length(same) == 108
+        @test median(cross) > 0.9 && mean(>(0), cross) > 0.95
+        # the same-sideband pairs are the control: no transform can touch them, so they stay +0.994
+        # whichever convention the reader picks, and they show the +0.994 above is not a fluke of the
+        # statistic itself
+        @test median(same) > 0.9 && mean(>(0), same) > 0.95
+
+        # ── UV_DATA: unaffected by all of the above, still baseband, still conjugated at read ─────
+        @test VLBIFiles._sideband_imsign(uv.freq_windows) ==
+              repeat(Int8[-1, 1], inner=nchan, outer=4)
+        wt = VLBIFiles.uvtable_wide(uv)
+        # 0923+392 (4C 39.25), the strongest scan of the session, baseline FD–LA, RR
+        t1, t2 = DateTime("2012-06-25T23:31:14"), DateTime("2012-06-25T23:36:00")
+        ix = findall(i -> t1 ≤ wt.datetime[i] ≤ t2 &&
+                          Set(wt.baseline[i].antennas) == Set((:FD, :LA)), eachindex(wt))
+        @test length(ix) == 111
+        s = findfirst(==(:RR), uv.header.stokes)
+        freqs = axiskeys(wt.visibility[ix[1]], :freq)
+        delays = map(1:8) do b
+            ks = collect((b - 1) * nchan + 1 : b * nchan)
+            ks = ks[sortperm(freqs[ks])]
+            acc = sum(i -> sum(j -> conj(wt.visibility[i][s, ks[j]]) * wt.visibility[i][s, ks[j + 1]],
+                               1:nchan-1), ix)
+            angle(acc) / (2π * ustrip(u"Hz", freqs[ks[2]] - freqs[ks[1]])) * 1e9
+        end
+        # ONE physical delay across all 8 IFs: −79.6, −78.9, −51.2, −37.9, −51.2, −53.6, −57.4, −55.9 ns.
+        # In the file the four LSB IFs carry the first, third, fifth and seventh of those with the sign
+        # flipped (+79.6, +51.2, +51.2, +57.4) — one delay with two signs until the conjugation.
+        @test allequal(sign.(delays))
+        @test all(d -> 35 < abs(d) < 85, delays)
+        @test 50 < abs(median(delays)) < 60
     end
 end
 
