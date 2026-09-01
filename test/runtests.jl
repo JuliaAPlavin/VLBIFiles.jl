@@ -2284,9 +2284,9 @@ end
     using Dates, Unitful, StaticArrays
     using VLBIFiles.FITSIO: FITS
 
-    # DIFX-2.1 is the first release carrying the 2012-05 sideband fixes, and it already labels every
-    # band upper-sideband: nothing is classified, nothing moves, both polarizations come off disk
-    # exactly as they are stored.
+    # Every band of this file is upper-sideband — a property of the observation setup, not of the
+    # writer: nothing is classified, nothing moves, both polarizations come off disk exactly as they
+    # are stored.
     p = testdata("astrogeo/VLBA_BD152IE_gatedie_BIN0_SRC0_0_121231T205433.excerpt.idifits")
     uv = VLBI.load(VLBI.UVData, p)
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, 1, 1, 1]
