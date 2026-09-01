@@ -28,7 +28,9 @@ using Dictionaries
 using CSV
 import SkyCoords: ICRSCoords
 
-export VLBI, table, uvtable, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!
+export VLBI, table, uvtable, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!,
+    band_frequencies, interferometer_model, model_comps, calc_table, phase_cal, system_temperature,
+    gain_curve, weather, flags
 
 function prefetch! end
 
@@ -39,6 +41,7 @@ include("fitsio/fast_column_read.jl")
 include("fitsio/fitsmatrix.jl")
 
 include("uvdata.jl")
+include("idi_tables.jl")
 include("fitsimage.jl")
 include("difmap_files.jl")
 include("alist.jl")
@@ -58,6 +61,8 @@ Core.eval(VLBI, Expr(:export, _names...))
     VLBIFiles,
     load, save, guess_type, ngehtsim_antenna_catalog,
     table, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!,
+    band_frequencies, interferometer_model, model_comps, calc_table, phase_cal, system_temperature,
+    gain_curve, weather, flags,
     FitsImage, FrequencyWindow, UVHeader, AntArray, UVData, Alist,
     pixel_size, pixel_steps, pixel_area,
     image_stored, image_clean, image_residual, image_clean_with_residual

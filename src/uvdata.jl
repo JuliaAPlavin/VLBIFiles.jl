@@ -92,6 +92,23 @@ frequency(h::UVHeader) = h.frequency
 Dates.Date(h::UVHeader) = h.date_obs
 ICRSCoords(h::UVHeader) = ICRSCoords(h.fits["OBSRA"] * u"°", h.fits["OBSDEC"] * u"°")
 
+"""
+    parse_fits_date(str) -> Date
+
+Parse a FITS date string (`DATE-OBS`, `RDATE`, ...) in either the modern `YYYY-MM-DD` form
+(a time suffix is ignored) or the old `DD/MM/YY` one.
+"""
+function parse_fits_date(str::AbstractString)
+    if occursin("/", str)
+        # Old FITS format: DD/MM/YY (20th century)
+        d = Date(str, dateformat"d/m/y")
+        year(d) < 100 ? d + Year(1900) : d
+    else
+        # Modern format: YYYY-MM-DD (possibly with time suffix)
+        Date(match(r"([\d-]+)", str).captures[1], dateformat"Y-m-d")
+    end
+end
+
 function UVHeader(fh::FITSHeader)
     if (@oget fh["XTENSION"]) == "BINTABLE" && (@oget fh["EXTNAME"]) ∈ ["UV_DATA", "AIPS UV"]
         # FITS IDI
@@ -104,15 +121,7 @@ function UVHeader(fh::FITSHeader)
     end
 
     stokes = [val_to_stokes[val] for val in axis_vals(fh, "STOKES")]
-    date_obs_str = fh["DATE-OBS"]
-    date_obs = if occursin("/", date_obs_str)
-        # Old FITS format: DD/MM/YY (20th century)
-        d = Date(date_obs_str, dateformat"d/m/y")
-        year(d) < 100 ? d + Year(1900) : d
-    else
-        # Modern format: YYYY-MM-DD (possibly with time suffix)
-        Date(match(r"([\d-]+)", date_obs_str).captures[1], dateformat"Y-m-d")
-    end
+    date_obs = parse_fits_date(fh["DATE-OBS"])
 
     return UVHeader(
         fits=fh,

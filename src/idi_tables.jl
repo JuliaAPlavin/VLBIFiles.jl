@@ -1,0 +1,319 @@
+# Readers for the auxiliary FITS-IDI tables (AIPS Memo 114): the correlator a-priori model, the
+# instrumental/monitoring data, and the flags. All are small (< 25 MB together for a full VLBA
+# session), so they are read eagerly — unlike UV_DATA. Each returns a typed `StructArray` with the
+# file's conventions resolved at read time (day-fraction epochs, band-major polynomial layouts,
+# writer artefacts), so consumers never handle raw FITS quirks. Sentinel *values* are deliberately
+# left alone: which readings to trust is the consumer's decision, documented per table below.
+
+# These tables count time in days from RDATE midnight, running *continuously* past it (up to
+# 1.265 d for a 24 h session). UV_DATA instead resets its TIME at every midnight and must be joined
+# as DATE+TIME — mixing the two conventions silently shifts a whole day. `DateTime` resolves to a
+# millisecond, which the 120 s model grid (whole seconds) hits exactly; monitoring-table time tags
+# are rounded to it.
+_idi_datetime(rdate::Date, days::Real) = DateTime(rdate) + Millisecond(round(Int, Float64(days) * 86_400_000))
+_idi_datetimes(rdate::Date, days) = map(d -> _idi_datetime(rdate, d), days)
+_idi_seconds(days) = Float64.(days) .* 86400u"s"
+
+_reference_date(hdr::FITSHeader) = parse_fits_date(hdr["RDATE"])
+
+function _idi_table(uv::UVData, extname::AbstractString)
+    FITS(uv.path) do fits
+        haskey(fits, extname) || error("No $extname table in $(uv.path)")
+        hdu = fits[extname]
+        tbl = StructArrays.fromtable(hdu)
+        # rows of different FREQIDs would be silently mixed by the per-table readers, which drop the column
+        hasproperty(tbl, :FREQID) && !allequal(tbl.FREQID) &&
+            error("$extname has rows with several FREQIDs $(unique(tbl.FREQID)): multi-FREQID files not supported")
+        (tbl, read_header(hdu))
+    end
+end
+
+# Fixed-size columns: their shapes come from the table header, hence at runtime — the conversion goes
+# behind a `Val` barrier so that the resulting column is still concretely typed.
+_svectors(::Type{T}, col, n::Integer) where {T} = _svectors(T, col, Val(Int(n)))
+_svectors(::Type{T}, col, ::Val{N}) where {T,N} = map(x -> SVector{N,T}(x), col)
+_smatrices(::Type{T}, col, n::Integer, m::Integer) where {T} = _smatrices(T, col, Val(Int(n)), Val(Int(m)))
+_smatrices(::Type{T}, col, ::Val{N}, ::Val{M}) where {T,N,M} = map(x -> SMatrix{N,M,T}(x), col)
+
+_check_length(col, n, what) = isempty(col) || length(first(col)) == n ||
+    error("$what has $(length(first(col))) values per row, expected $n")
+
+
+"""
+    band_frequencies(uv::UVData) -> SVector of frequencies, one per band
+
+`REF_FREQ + BANDFREQ`, the per-band reference frequency, in full Float64 precision — the same value
+as `FrequencyWindow.freq`, which is Float32 and loses ~1 Hz at 15 GHz.
+
+It is the reference frequency of the `interferometer_model` phase-delay polynomials:
+`pdelay[k, b] == gdelay[k] * band_frequencies(uv)[b]` holds to double precision. For upper-sideband
+VLBA data it is the **low-frequency end** of the band (channel 1), not its centre; the FREQ axis
+`CRPIX` is not applied here, so with a non-unity `CRPIX` it sits that many channels off channel 1.
+"""
+function band_frequencies(uv::UVData)
+    FITS(uv.path) do fits
+        hdu = fits[haskey(fits, "FREQUENCY") ? "FREQUENCY" : "AIPS FQ"]
+        tbl = StructArrays.fromtable(hdu)
+        length(tbl) == 1 || error("$(length(tbl)) rows in the frequency table: multi-FREQID files not supported")
+        row = only(tbl)
+        bandfreq = @oget row[S"BANDFREQ"] row[S"IF FREQ"]
+        ref_freq = @oget frequency(uv.header) read_header(hdu)["REF_FREQ"]*u"Hz"
+        SVector{length(bandfreq)}(Float64.(bandfreq) .* u"Hz" .+ ref_freq)
+    end
+end
+
+"""
+    interferometer_model(uv::UVData) -> StructArray
+
+The correlator a-priori delay/phase polynomials from `INTERFEROMETER_MODEL`, one row per
+(interval, antenna).
+
+Columns:
+- `time`: start of the interval, which is also the **zero epoch of every polynomial** —
+  evaluate at `dt = t - time` in seconds. Verified against an independent recomputation of the
+  delay: at `dt = 0` it agrees to 0.014 ns, at `dt = ±60 s` (an interval-centre epoch) it is off
+  by 46 µs.
+- `interval`: length of the interval.
+- `source_rawid`, `antenna_no`: raw FITS ids (`SOURCE_ID` matches `sources(uv)`).
+- `gdelay_1/2`: group-delay polynomial per polarization, coefficient `k` in `s/sᵏ`.
+- `grate_1/2`: its term-by-term time derivative, coefficient `k` in `(s/s)/sᵏ`.
+- `pdelay_1/2`: phase-delay polynomial, `[coefficient, band]`, coefficient `k` in `turns/sᵏ`.
+  The reference frequency of band `b` is `band_frequencies(uv)[b]` — the band edge, not its centre.
+- `prate_1/2`: its time derivative, `[coefficient, band]`, in `Hz/sᵏ`.
+
+Polynomial coefficients are dimensionless numbers (their units differ per coefficient), all other
+columns carry units.
+"""
+function interferometer_model(uv::UVData)
+    tbl, hdr = _idi_table(uv, "INTERFEROMETER_MODEL")
+    npoly, nband = hdr["NPOLY"], hdr["NO_BAND"]
+    _check_length(tbl.GDELAY_1, npoly, "INTERFEROMETER_MODEL GDELAY_1")
+    _check_length(tbl.PDELAY_1, npoly * nband, "INTERFEROMETER_MODEL PDELAY_1")
+    poly(col) = _svectors(Float64, col, npoly)
+    # PDELAY/PRATE are NPOLY*NO_BAND doubles laid out band-major, i.e. exactly a column-major
+    # (coefficient, band) matrix
+    polyband(col) = _smatrices(Float64, col, npoly, nband)
+    StructArray((;
+        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        interval = _idi_seconds(tbl.TIME_INTERVAL),
+        source_rawid = Int.(tbl.SOURCE_ID),
+        antenna_no = Int.(tbl.ANTENNA_NO),
+        gdelay_1 = poly(tbl.GDELAY_1), gdelay_2 = poly(tbl.GDELAY_2),
+        grate_1 = poly(tbl.GRATE_1), grate_2 = poly(tbl.GRATE_2),
+        pdelay_1 = polyband(tbl.PDELAY_1), pdelay_2 = polyband(tbl.PDELAY_2),
+        prate_1 = polyband(tbl.PRATE_1), prate_2 = polyband(tbl.PRATE_2),
+    ))
+end
+
+"""
+    model_comps(uv::UVData) -> StructArray
+
+The decomposition of the correlator model into its physical components, from `MODEL_COMPS`:
+one row per (interval, antenna), to be joined with `interferometer_model(uv)` on
+`(time, antenna_no, source_rawid)`.
+
+Columns: `time`, `source_rawid`, `antenna_no`, `atmos`/`datmos` (troposphere), `gdelay`/`grate`
+(geometry), `clock_1/2`/`dclock_1/2` (per-polarization clock). Rates are in s/s, i.e. dimensionless.
+
+The components combine into the polynomial constant term as
+`gdelay_1[1] == gdelay + atmos - clock_1` (exact to double precision): the atmosphere *adds* to,
+the clock *subtracts* from the total delay. `time` is the interval start, as in
+`interferometer_model` — despite this table's header comment claiming interval centres.
+"""
+function model_comps(uv::UVData)
+    tbl, hdr = _idi_table(uv, "MODEL_COMPS")
+    StructArray((;
+        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        source_rawid = Int.(tbl.SOURCE_ID),
+        antenna_no = Int.(tbl.ANTENNA_NO),
+        atmos = tbl.ATMOS .* u"s", datmos = tbl.DATMOS,
+        gdelay = tbl.GDELAY .* u"s", grate = tbl.GRATE,
+        clock_1 = tbl.CLOCK_1 .* u"s", dclock_1 = tbl.DCLOCK_1,
+        clock_2 = tbl.CLOCK_2 .* u"s", dclock_2 = tbl.DCLOCK_2,
+    ))
+end
+
+"""
+    calc_table(uv::UVData) -> StructArray
+
+The Earth-orientation and time-scale parameters the correlator model was computed with, from the
+`CALC` table: one row per day, `time` being 0h UTC of that day (`TIME` here counts whole days from
+RDATE, unlike the fractional days of the other tables).
+
+Columns: `time`, `ut1_utc`, `iat_utc`, `a1_iat`, `xp`/`yp` (polar motion), `dpsi`/`deps` and their
+rates (celestial pole offsets in the classical nutation convention; zero when none were applied).
+The undocumented `UT1 TYPE` / `WOB TYPE` character flags are not exposed.
+"""
+function calc_table(uv::UVData)
+    tbl, hdr = _idi_table(uv, "CALC")
+    _check_length(tbl.WOBXY, 2, "CALC WOBXY")
+    StructArray((;
+        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        ut1_utc = tbl.var"UT1-UTC" .* u"s",
+        iat_utc = tbl.var"IAT-UTC" .* u"s",
+        a1_iat = tbl.var"A1-IAT" .* u"s",
+        xp = first.(tbl.WOBXY) .* u"arcsecond",
+        yp = last.(tbl.WOBXY) .* u"arcsecond",
+        dpsi = tbl.DPSI .* u"rad", ddpsi = tbl.DDPSI .* u"rad/s",
+        deps = tbl.DEPS .* u"rad", ddeps = tbl.DDEPS .* u"rad/s",
+    ))
+end
+
+"""
+    phase_cal(uv::UVData) -> StructArray
+
+The injected phase-calibration tones from `PHASE-CAL`: one row per (record, antenna).
+
+Columns:
+- `time`, `interval`: the record's time tag and its length.
+- `source_rawid`, `antenna_no`.
+- `freq_1/2`: tone frequencies per polarization, `[tone, band]`.
+- `pcal_1/2`: complex tone values per polarization, same shape.
+- `cable_cal`: cable-length correction, or `missing`.
+
+`CABLE_CAL` is really sampled once per scan: difx2fits replicates it over the records of a scan and
+writes NaN into the last one. That NaN is an artefact rather than a measurement, so it is dropped
+here (`missing`) — the tone values of such rows are perfectly good and are kept. Its sign is such
+that it *adds* to the tone delay (`τ_corrected = τ_pcal + cable_cal`).
+
+`STATE_1/2` (all NaN in difx2fits output) and `PC_RATE_1/2` are not exposed.
+"""
+function phase_cal(uv::UVData)
+    tbl, hdr = _idi_table(uv, "PHASE-CAL")
+    ntone, nband = hdr["NO_TONES"], hdr["NO_BAND"]
+    _check_length(tbl.PC_FREQ_1, ntone * nband, "PHASE-CAL PC_FREQ_1")
+    # the tone arrays are NO_TONES*NO_BAND values laid out band-major, i.e. a column-major
+    # (tone, band) matrix
+    tones(::Type{T}, col) where {T} = _smatrices(T, col, ntone, nband)
+    tonevals(re, ims) = tones(ComplexF32, map((r, i) -> complex.(r, i), re, ims))
+    StructArray((;
+        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        interval = _idi_seconds(tbl.TIME_INTERVAL),
+        source_rawid = Int.(tbl.SOURCE_ID),
+        antenna_no = Int.(tbl.ANTENNA_NO),
+        freq_1 = tones(Float64, tbl.PC_FREQ_1) .* u"Hz",
+        freq_2 = tones(Float64, tbl.PC_FREQ_2) .* u"Hz",
+        pcal_1 = tonevals(tbl.PC_REAL_1, tbl.PC_IMAG_1),
+        pcal_2 = tonevals(tbl.PC_REAL_2, tbl.PC_IMAG_2),
+        cable_cal = map(c -> isnan(c) ? missing : c * u"s", tbl.CABLE_CAL),
+    ))
+end
+
+"""
+    system_temperature(uv::UVData) -> StructArray
+
+System temperatures from `SYSTEM_TEMPERATURE`: one row per (record, antenna), with `tsys_1/2` a
+vector of one value per band, per polarization.
+
+Values are returned as recorded, sentinels included: VLBA files carry both a literal 999.0 K
+bad-value marker and genuine 1e5 K readings from dead receivers. Deciding what to trust is the
+consumer's call.
+
+`TANT_1/2` (all NaN in difx2fits output) are not exposed.
+"""
+function system_temperature(uv::UVData)
+    tbl, hdr = _idi_table(uv, "SYSTEM_TEMPERATURE")
+    nband = hdr["NO_BAND"]
+    _check_length(tbl.TSYS_1, nband, "SYSTEM_TEMPERATURE TSYS_1")
+    StructArray((;
+        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        interval = _idi_seconds(tbl.TIME_INTERVAL),
+        source_rawid = Int.(tbl.SOURCE_ID),
+        antenna_no = Int.(tbl.ANTENNA_NO),
+        tsys_1 = _svectors(Float32, tbl.TSYS_1, nband) .* u"K",
+        tsys_2 = _svectors(Float32, tbl.TSYS_2, nband) .* u"K",
+    ))
+end
+
+"""
+    gain_curve(uv::UVData) -> StructArray
+
+Antenna gain curves from `GAIN_CURVE`: one row per antenna.
+
+Columns: `antenna_no`, `dpfu_1/2` (sensitivity, one per band, per polarization),
+`gain_1/2` (`[coefficient, band]` polynomial coefficients of the relative gain), `nterm_1/2`
+(number of coefficients actually used, per band) and `x_typ_1/2`, `y_typ_1/2` (what the polynomial
+is a function of, per band).
+
+Only polynomial curves (`TYPE = 2`) are supported; tabulated ones live in `X_VAL`/`Y_VAL`, which
+this reader does not expose.
+"""
+function gain_curve(uv::UVData)
+    tbl, hdr = _idi_table(uv, "GAIN_CURVE")
+    nband, ntab = hdr["NO_BAND"], hdr["NO_TABS"]
+    _check_length(tbl.GAIN_1, ntab * nband, "GAIN_CURVE GAIN_1")
+    all(t -> all(==(2), t), tbl.TYPE_1) && all(t -> all(==(2), t), tbl.TYPE_2) ||
+        error("GAIN_CURVE has entries with TYPE ≠ 2; only polynomial gain curves are supported")
+    StructArray((;
+        antenna_no = Int.(tbl.ANTENNA_NO),
+        nterm_1 = _svectors(Int, tbl.NTERM_1, nband), nterm_2 = _svectors(Int, tbl.NTERM_2, nband),
+        x_typ_1 = _svectors(Int, tbl.X_TYP_1, nband), x_typ_2 = _svectors(Int, tbl.X_TYP_2, nband),
+        y_typ_1 = _svectors(Int, tbl.Y_TYP_1, nband), y_typ_2 = _svectors(Int, tbl.Y_TYP_2, nband),
+        gain_1 = _smatrices(Float32, tbl.GAIN_1, ntab, nband),
+        gain_2 = _smatrices(Float32, tbl.GAIN_2, ntab, nband),
+        dpfu_1 = _svectors(Float32, tbl.SENS_1, nband) .* u"K/Jy",
+        dpfu_2 = _svectors(Float32, tbl.SENS_2, nband) .* u"K/Jy",
+    ))
+end
+
+"""
+    weather(uv::UVData) -> StructArray
+
+Surface meteorology from `WEATHER`: one row per (record, antenna), with `temperature`, `pressure`,
+`dewpoint`, `wind_velocity`, `wind_direction`, plus `wind_gust` and `precipitation` for the files
+that carry those (they are not Memo 114 columns).
+
+All-zero records (a station with no working met sensors) are returned as they are — deciding
+whether to trust a record is the consumer's call. `WVR_H2O` and `IONOS_ELECTRON` are zero-length in
+difx2fits output and are not exposed.
+"""
+function weather(uv::UVData)
+    tbl, hdr = _idi_table(uv, "WEATHER")
+    optional = (;
+        (hasproperty(tbl, :WIND_GUST) ? (; wind_gust = tbl.WIND_GUST .* u"m/s") : (;))...,
+        (hasproperty(tbl, :PRECIPITATION) ? (; precipitation = tbl.PRECIPITATION .* u"cm") : (;))...,
+    )
+    StructArray((;
+        time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
+        interval = _idi_seconds(tbl.TIME_INTERVAL),
+        antenna_no = Int.(tbl.ANTENNA_NO),
+        temperature = tbl.TEMPERATURE .* u"°C",
+        pressure = tbl.PRESSURE .* u"mbar",
+        dewpoint = tbl.DEWPOINT .* u"°C",
+        wind_velocity = tbl.WIND_VELOCITY .* u"m/s",
+        wind_direction = tbl.WIND_DIRECTION .* u"°",
+        optional...,
+    ))
+end
+
+"""
+    flags(uv::UVData) -> StructArray
+
+The `FLAG` table as a time-range predicate: one row per flag, with `antenna_no`, `source_rawid`
+(0 = all sources), `timerange::ClosedInterval{DateTime}` and `reason`.
+
+Only whole-antenna flags — all bands, all polarizations, all channels — are representable this way,
+which is what correlator on-the-fly monitor flags are; anything narrower is an error rather than a
+silently widened flag.
+
+`TIMERANG` is stored as Float32 days, so the bounds carry a few ms of quantization — far below the
+integration times they are matched against.
+"""
+function flags(uv::UVData)
+    tbl, hdr = _idi_table(uv, "FLAG")
+    for (i, r) in enumerate(tbl)
+        r.ANTS[1] > 0 && r.ANTS[2] == 0 ||
+            error("FLAG row $i has ANTS=$(r.ANTS): only whole-antenna flags are supported")
+        all(==(1), r.BANDS) && all(==(1), r.PFLAGS) && all(==(0), r.CHANS) ||
+            error("FLAG row $i is not an all-band/all-pol/all-channel flag: " *
+                  "BANDS=$(r.BANDS), PFLAGS=$(r.PFLAGS), CHANS=$(r.CHANS). An (antenna, timerange) " *
+                  "predicate cannot express it — such a file needs per-band flag application instead")
+    end
+    rdate = _reference_date(hdr)
+    StructArray((;
+        antenna_no = map(a -> Int(a[1]), tbl.ANTS),
+        source_rawid = Int.(tbl.SOURCE_ID),
+        timerange = map(tr -> ClosedInterval(_idi_datetime(rdate, tr[1]), _idi_datetime(rdate, tr[2])), tbl.TIMERANG),
+        reason = String.(strip.(tbl.REASON)),
+    ))
+end
