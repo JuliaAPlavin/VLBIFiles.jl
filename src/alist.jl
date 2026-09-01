@@ -10,7 +10,7 @@ function load(::Type{Alist}, file)
         datetime = Date(x.year) + Day(parse(Int, m[:doy]) - 1) + Time(parse(Int, m[:h]), parse(Int, m[:m]), parse(Int, m[:s]))
         freq_spec = x.ref_freq*u"MHz"
         (;
-            x.root_id, x.source, datetime, x.scan_id, x.length,
+            x.root_id, source=Symbol(x.source), datetime, x.scan_id, x.length,
             freq_spec, spec=VisSpec(Baseline(Symbol.(Tuple(x.baseline))), UV(x.u * 1e6, x.v * 1e6)),
             stokes=Symbol(x.polarization),
             # Lindy:

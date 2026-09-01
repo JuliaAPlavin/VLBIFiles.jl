@@ -314,6 +314,8 @@ end
 
 function uvtable(uv::UVData)
     wt = uvtable_wide(uv)
+    allequal(wt.source) ||
+        @warn "narrow uvtable drops source identity; use uvtable_wide for multi-source files" path=uv.path
     stk = uv.header.stokes
     nch = uniqueonly(fw.nchan for fw in uv.freq_windows)
     # stokes_asis: when every antenna shares the same feeds, the file's stokes labels already match the
@@ -346,9 +348,10 @@ end
     uvtable_wide(uv::UVData) -> StructArray
 
 The file's visibility records, one row each, with the record's whole (stokes, channel) matrix kept
-wide: `baseline`, `datetime`, `uvw`, `source_id`, `visibility`, `weight` (plus `int_time` when the
-file has `INTTIM`). The two matrices are lazy views into the mmapped data block, keyed by `stokes`
-and by `freq` — one frequency per channel, the bands concatenated in `uv.freq_windows` order.
+wide: `baseline`, `datetime`, `uvw`, `source`, `source_id`, `visibility`, `weight` (plus `int_time`
+when the file has `INTTIM`). `source` is the source name as a `Symbol`, `source_id` the raw FITS id.
+The two matrices are lazy views into the mmapped data block, keyed by `stokes` and by `freq` — one
+frequency per channel, the bands concatenated in `uv.freq_windows` order.
 
 The `freq` axis is **not sorted**: channels keep the order they have in the file, so within a
 lower-sideband band the frequencies DESCEND (that band is written as a baseband spectrum), making the
@@ -368,18 +371,38 @@ end
 
 ICRSCoords(uv::UVData) = ICRSCoords(uv.header)
 
+"""
+    sources(uv::UVData) -> Dictionary
+
+The file's source catalogue: raw FITS source id => `(name::Symbol, coords::ICRSCoords)`. It is the
+catalogue, not the data — a file may list sources whose visibilities it does not contain.
+"""
 function sources(uv::UVData)
     FITS(uv.path) do fits
-        haskey(fits, "SOURCE") ? _sources_fitsidi(fits) : _sources_uvfits(uv)
+        haskey(fits, "SOURCE") ? _sources_fitsidi(fits) : _sources_uvfits(uv, fits)
     end
 end
 
-_sources_uvfits(uv::UVData) = dictionary([1 => (; name = uv.header.object, coords = ICRSCoords(uv.header))])
+function _sources_uvfits(uv::UVData, fits)
+    _assert_single_source_uvfits(uv, fits)
+    isnothing(uv.header.object) &&
+        error("UVFITS file has no OBJECT card, its source has no name: $(uv.path)")
+    dictionary([1 => (; name = Symbol(uv.header.object), coords = ICRSCoords(uv.header))])
+end
+
+# A per-row SOURCE random parameter (PTYPE card of the primary HDU) marks the multi-source UVFITS
+# format: those ids and the AIPS SU table naming them are not read here, so no row could be given its
+# true source — OBJECT is a placeholder ('MULTI') and the OBSRA/OBSDEC coords are meaningless.
+function _assert_single_source_uvfits(uv, fits)
+    h = read_header(GroupedHDU(fits.fitsfile, 1))
+    any(i -> h["PTYPE$i"] == "SOURCE", 1:h["PCOUNT"]) &&
+        error("UVFITS file carries a per-row SOURCE random parameter (multi-source format), which is not supported: $(uv.path)")
+end
 
 function _sources_fitsidi(fits)
     rows = StructArrays.fromtable(unique_hdu(fits, "SOURCE"))
     dictionary(Int(@oget r.SOURCE_ID r.var"ID_NO.") =>
-               (name = String(strip(r.SOURCE)), coords = ICRSCoords(r.RAEPO * u"°", r.DECEPO * u"°"))
+               (name = Symbol(strip(r.SOURCE)), coords = ICRSCoords(r.RAEPO * u"°", r.DECEPO * u"°"))
                for r in rows)
 end
 
@@ -472,6 +495,8 @@ function _widetable_fitsidi(uv, fits)
     uvw       = _decode_uvw(meta)
     # Memo 114 Table 12 names the column SOURCE_ID (JIVE writes that); difx2fits/AIPS write SOURCE
     source_id = Int.(@oget meta.SOURCE_ID meta.SOURCE)
+    srcs = _sources_fitsidi(fits)                           # ids are the file's own, not necessarily 1:n
+    source = map(sid -> srcs[sid].name, source_id)
     frq = frequencies(uv.freq_windows)                      # authoritative per-channel freq; stokes reused from each cell
     imsign = _sideband_imsign(uv.freq_windows)              # LSB bands: baseband spectrum → conjugate (all +1 if all USB)
     # L1: each cell is a `mapview` transform of the L0 N-D array — no `parent`, the lazy column is `mapview` itself
@@ -481,7 +506,7 @@ function _widetable_fitsidi(uv, fits)
     else                                                     # embedded weight = 3rd COMPLEX entry of FLUX
         mapview(nd -> KeyedArray(FitsWMatrixEmb(keyless_unname(nd), n_complex, n_stokes, n_total); stokes=axiskeys(nd, :STOKES), freq=frq), cols.FLUX)
     end
-    wt = StructArray((; baseline, datetime, uvw, source_id, visibility, weight))
+    wt = StructArray((; baseline, datetime, uvw, source, source_id, visibility, weight))
     _finalize(wt, meta, uv)
 end
 
@@ -501,6 +526,7 @@ function _widetable_uvfits(uv, fits)
     datetime  = julian_day.(Float64.(meta.DATE) .+ date2)
     uvw       = _decode_uvw(meta)
     source_id = fill(1, length(baseline))
+    source = fill(only(_sources_uvfits(uv, fits)).name, length(baseline))   # errors on a multi-source file
     frq = frequencies(uv.freq_windows)
     # No sideband conjugation here: a UVFITS FREQ axis is a *sky* frequency axis as the file declares it
     # (`sideband` comes from an AIPS FQ SIDEBAND column, or from `sign(CDELT)` when there is no FQ table
@@ -511,7 +537,7 @@ function _widetable_uvfits(uv, fits)
     imsign = ones(Int8, n_total)
     visibility = mapview(nd -> _viscell(nd, n_complex, n_stokes, n_total, frq, imsign), cols.DATA)
     weight     = mapview(nd -> KeyedArray(FitsWMatrixEmb(keyless_unname(nd), n_complex, n_stokes, n_total); stokes=axiskeys(nd, :STOKES), freq=frq), cols.DATA)
-    wt = StructArray((; baseline, datetime, uvw, source_id, visibility, weight))
+    wt = StructArray((; baseline, datetime, uvw, source, source_id, visibility, weight))
     _finalize(wt, meta, uv)
 end
 

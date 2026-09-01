@@ -551,7 +551,7 @@ end
 end
 
 @testitem "uvtable fitsidi" tags=[:external_data] setup=[TestData] begin
-    using AxisKeys
+    using AxisKeys, Logging
     uv = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
     t = uvtable(uv)
     @test length(t) == 128000               # 1000 records × 32 channels × 4 stokes, all weights > 0
@@ -559,6 +559,15 @@ end
     @test propertynames(t) ⊇ (:datetime, :stokes, :freq_spec, :spec, :value)
     wt = VLBIFiles.uvtable_wide(uv)
     @test wt.visibility[2](stokes=:RR, freq=axiskeys(wt.visibility[2],:freq)[1]) ≈ ComplexF32(-0.00033012778, -0.0009707548)
+
+    # a catalogue of 6 sources but a single one in the data: the narrow table must stay silent
+    @test length(VLBIFiles.sources(uv)) == 6
+    @test allequal(wt.source)
+    @test_logs min_level=Logging.Warn uvtable(uv)
+    uvj = VLBI.load(VLBI.UVData, testdata("jive/n09q2_1_1-shortened.IDI1"))   # 3 catalogue entries, 1 in the data
+    @test length(VLBIFiles.sources(uvj)) == 3
+    @test allequal(VLBIFiles.uvtable_wide(uvj).source)
+    @test_logs min_level=Logging.Warn uvtable(uvj)
 end
 
 @testitem "sources" tags=[:external_data] setup=[TestData] begin
@@ -566,7 +575,7 @@ end
     uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))        # single-source UVFITS
     s = VLBIFiles.sources(uv)
     @test s isa Dictionary{Int}
-    @test s[1].name == uv.header.object
+    @test s[1].name == Symbol(uv.header.object)
     @test s[1].coords isa ICRSCoords
     uvi = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))   # FITS-IDI, SOURCE HDU id column is `ID_NO.`
     si = VLBIFiles.sources(uvi)
@@ -1089,12 +1098,12 @@ end
     @test isconcretetype(eltype(df))
 
     # correct sources and baselines parsed
-    @test sort(unique(getfield.(df, :source))) == ["3C273", "3C279", "J1337-1257", "J1512-0905", "J1751+0939"]
+    @test sort(unique(getfield.(df, :source))) == [Symbol("3C273"), Symbol("3C279"), Symbol("J1337-1257"), Symbol("J1512-0905"), Symbol("J1751+0939")]
     @test sort(unique(getfield.(df, :stokes))) == [:LL, :RR, :XL, :XX, :YR, :YY]
 
     # first row: auto-correlation
     r1 = df[1]
-    @test r1.source == "J1512-0905"
+    @test r1.source == Symbol("J1512-0905")
     @test r1.datetime == DateTime(2016, 4, 8, 9, 8, 0)
     @test VLBI.antenna_names(r1) == (:L, :L)
     @test UV(r1) == UV(0.0, 0.0)
@@ -1102,7 +1111,7 @@ end
 
     # cross-correlation entry
     r33 = df[33]
-    @test r33.source == "3C279"
+    @test r33.source == Symbol("3C279")
     @test VLBI.antenna_names(r33) == (:A, :S)
     @test r33.stokes == :XL
     @test r33.snr ≈ 96.028893
@@ -1350,7 +1359,7 @@ end
     for path in (testdata("pkg-data/vis.fits"), testdata("pkg-data/BL146_1.fits"))     # UVFITS, FITS-IDI
         uv = VLBI.load(VLBI.UVData, path)
         wt = VLBIFiles.uvtable_wide(uv)
-        @test propertynames(wt) ⊇ (:baseline, :datetime, :uvw, :source_id, :visibility, :weight)
+        @test propertynames(wt) ⊇ (:baseline, :datetime, :uvw, :source, :source_id, :visibility, :weight)
         @test wt.baseline isa AbstractVector{<:Baseline{Symbol}}
         @test wt.datetime isa AbstractVector{DateTime}
         @test eltype(wt.uvw) <: SVector{3,<:Quantity}
@@ -1358,6 +1367,39 @@ end
         @test axiskeys(row.visibility, :stokes) == uv.header.stokes
         @test length(axiskeys(row.visibility, :freq)) == sum(fw -> fw.nchan, uv.freq_windows)
         @test row.visibility isa KeyedArray && row.weight isa KeyedArray
+    end
+end
+
+@testitem "multi-source FITS-IDI" tags=[:external_data] setup=[TestData] begin
+    # SOURCE lists the whole experiment's catalogue (4 entries, the `PT` ones never observed here) while
+    # the data carry ids 2 and 4 only -- the ids a wide table maps through are not 1:n.
+    uv = VLBI.load(VLBI.UVData, testdata("astrogeo/VLBA_BD152IE_gatedie_BIN0_SRC0_0_121231T205433.excerpt.idifits"))
+    srcs = VLBIFiles.sources(uv)
+    @test sort(collect(keys(srcs))) == [1, 2, 3, 4]
+    @test [srcs[i].name for i in 1:4] == [Symbol("J1136+1551PT"), Symbol("J1136+1551"), Symbol("J1257-1027PT"), Symbol("J1257-1027")]
+
+    wt = VLBIFiles.uvtable_wide(uv)
+    @test wt.source isa AbstractVector{Symbol}
+    @test length(wt) == 7896
+    @test unique(collect(zip(wt.source_id, wt.source))) == [(2, Symbol("J1136+1551")), (4, Symbol("J1257-1027"))]
+    @test count(==(Symbol("J1136+1551")), wt.source) == 4582
+    @test count(==(Symbol("J1257-1027")), wt.source) == 3314
+
+    @test_logs (:warn, r"narrow uvtable drops source identity") match_mode=:any uvtable(uv)
+end
+
+@testitem "multi-source UVFITS refused" tags=[:external_data] setup=[TestData] begin
+    # OBJECT='MULTI' plus a per-row SOURCE random parameter. Neither those ids nor the AIPS SU table
+    # naming them are read, so the reader refuses instead of stamping one fabricated name on every row.
+    for rel in ("misc/mirsplit.excerpt.UVFITS",
+                "misc/05BBA01_VENUS22.LTA_LL.1FITS.excerpt.fits",
+                "misc/05BBA01_VENUS22.LTB_LL.1FITS.excerpt.fits")
+        uv = VLBI.load(VLBI.UVData, testdata(rel))
+        @test uv.header.object == "MULTI"
+        msg = "per-row SOURCE random parameter (multi-source format)"
+        @test_throws msg VLBIFiles.uvtable_wide(uv)
+        @test_throws msg uvtable(uv)
+        @test_throws msg VLBIFiles.sources(uv)   # same refusal, not a fabricated :MULTI catalogue
     end
 end
 
