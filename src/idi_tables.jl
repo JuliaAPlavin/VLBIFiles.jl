@@ -31,12 +31,6 @@ function _idi_table(uv::UVData, extname::AbstractString)
     end
 end
 
-# Recover concrete static-array types from header-defined shapes.
-_svectors(::Type{T}, col, n::Integer) where {T} = _svectors(T, col, Val(Int(n)))
-_svectors(::Type{T}, col, ::Val{N}) where {T,N} = map(x -> SVector{N,T}(x), col)
-_smatrices(::Type{T}, col, n::Integer, m::Integer) where {T} = _smatrices(T, col, Val(Int(n)), Val(Int(m)))
-_smatrices(::Type{T}, col, ::Val{N}, ::Val{M}) where {T,N,M} = map(x -> SMatrix{N,M,T}(x), col)
-
 _check_length(col, n, what) = isempty(col) || length(first(col)) == n ||
     error("$what has $(length(first(col))) values per row, expected $n")
 
@@ -123,18 +117,20 @@ function interferometer_model(uv::UVData)
         _check_length(tbl.GDELAY_2, npoly, "INTERFEROMETER_MODEL GDELAY_2")
         _check_length(tbl.PDELAY_2, npoly * nband, "INTERFEROMETER_MODEL PDELAY_2")
     end
-    poly(col) = _svectors(Float64, col, npoly)
     # FITS lays out these matrices as `(coefficient, band)` in column-major order.
-    polyband(col) = _smatrices(Float64, col, npoly, nband)
     StructArray((;
         time = _idi_datetimes(_reference_date(uv, hdr), tbl.TIME),
         interval = _idi_seconds(tbl.TIME_INTERVAL),
         source_rawid = Int.(tbl.SOURCE_ID),
         antenna_no = Int.(tbl.ANTENNA_NO),
-        gdelay_1 = poly(tbl.GDELAY_1), (npol == 2 ? (; gdelay_2 = poly(tbl.GDELAY_2)) : (;))...,
-        grate_1 = poly(tbl.GRATE_1), (npol == 2 ? (; grate_2 = poly(tbl.GRATE_2)) : (;))...,
-        pdelay_1 = polyband(tbl.PDELAY_1), (npol == 2 ? (; pdelay_2 = polyband(tbl.PDELAY_2)) : (;))...,
-        prate_1 = polyband(tbl.PRATE_1), (npol == 2 ? (; prate_2 = polyband(tbl.PRATE_2)) : (;))...,
+        gdelay_1 = map(SVector{npoly,Float64}, tbl.GDELAY_1),
+        (npol == 2 ? (; gdelay_2 = map(SVector{npoly,Float64}, tbl.GDELAY_2)) : (;))...,
+        grate_1 = map(SVector{npoly,Float64}, tbl.GRATE_1),
+        (npol == 2 ? (; grate_2 = map(SVector{npoly,Float64}, tbl.GRATE_2)) : (;))...,
+        pdelay_1 = map(SMatrix{npoly,nband,Float64}, tbl.PDELAY_1),
+        (npol == 2 ? (; pdelay_2 = map(SMatrix{npoly,nband,Float64}, tbl.PDELAY_2)) : (;))...,
+        prate_1 = map(SMatrix{npoly,nband,Float64}, tbl.PRATE_1),
+        (npol == 2 ? (; prate_2 = map(SMatrix{npoly,nband,Float64}, tbl.PRATE_2)) : (;))...,
     ))
 end
 
@@ -216,14 +212,16 @@ function phase_cal(uv::UVData)
     _check_length(tbl.PC_FREQ_1, ntone * nband, "PHASE-CAL PC_FREQ_1")
     npol == 2 && _check_length(tbl.PC_FREQ_2, ntone * nband, "PHASE-CAL PC_FREQ_2")
     # FITS lays out these matrices as `(tone, band)` in column-major order.
-    tones(::Type{T}, col) where {T} = _smatrices(T, col, ntone, nband)
-    freq_1 = tones(Float64, tbl.PC_FREQ_1)
-    freq_2 = npol == 2 ? tones(Float64, tbl.PC_FREQ_2) : nothing
+    freq_1 = map(SMatrix{ntone,nband,Float64}, tbl.PC_FREQ_1)
+    freq_2 = npol == 2 ? map(SMatrix{ntone,nband,Float64}, tbl.PC_FREQ_2) : nothing
     lsb = _lsb_bands(uv, nband)
     corrvers = lsb === nothing ? nothing : _corrvers(uv)
     ops_1 = _tone_sideband_ops(lsb, freq_1, corrvers, "PC_FREQ_1")
     ops_2 = npol == 2 ? _tone_sideband_ops(lsb, freq_2, corrvers, "PC_FREQ_2") : nothing
-    tonevals(re, ims, ops) = map(m -> _tones_to_sky(m, ops), tones(ComplexF32, map((r, i) -> complex.(r, i), re, ims)))
+    tonevals(re, ims, ops) = map(
+        m -> _tones_to_sky(m, ops),
+        map(SMatrix{ntone,nband,ComplexF32}, map((r, i) -> complex.(r, i), re, ims)),
+    )
     StructArray((;
         time = _idi_datetimes(_reference_date(uv, hdr), tbl.TIME),
         interval = _idi_seconds(tbl.TIME_INTERVAL),
@@ -394,8 +392,8 @@ function system_temperature(uv::UVData)
         interval = _idi_seconds(tbl.TIME_INTERVAL),
         source_rawid = Int.(tbl.SOURCE_ID),
         antenna_no = Int.(tbl.ANTENNA_NO),
-        tsys_1 = _svectors(Float32, tbl.TSYS_1, nband) .* u"K",
-        (npol == 2 ? (; tsys_2 = _svectors(Float32, tbl.TSYS_2, nband) .* u"K") : (;))...,
+        tsys_1 = map(SVector{nband,Float32}, tbl.TSYS_1) .* u"K",
+        (npol == 2 ? (; tsys_2 = map(SVector{nband,Float32}, tbl.TSYS_2) .* u"K") : (;))...,
     ))
 end
 
@@ -423,16 +421,16 @@ function gain_curve(uv::UVData)
         error("GAIN_CURVE has entries with TYPE ≠ 2; only polynomial gain curves are supported")
     StructArray((;
         antenna_no = Int.(tbl.ANTENNA_NO),
-        nterm_1 = _svectors(Int, tbl.NTERM_1, nband),
-        (npol == 2 ? (; nterm_2 = _svectors(Int, tbl.NTERM_2, nband)) : (;))...,
-        x_typ_1 = _svectors(Int, tbl.X_TYP_1, nband),
-        (npol == 2 ? (; x_typ_2 = _svectors(Int, tbl.X_TYP_2, nband)) : (;))...,
-        y_typ_1 = _svectors(Int, tbl.Y_TYP_1, nband),
-        (npol == 2 ? (; y_typ_2 = _svectors(Int, tbl.Y_TYP_2, nband)) : (;))...,
-        gain_1 = _smatrices(Float32, tbl.GAIN_1, ntab, nband),
-        (npol == 2 ? (; gain_2 = _smatrices(Float32, tbl.GAIN_2, ntab, nband)) : (;))...,
-        dpfu_1 = _svectors(Float32, tbl.SENS_1, nband) .* u"K/Jy",
-        (npol == 2 ? (; dpfu_2 = _svectors(Float32, tbl.SENS_2, nband) .* u"K/Jy") : (;))...,
+        nterm_1 = map(SVector{nband,Int}, tbl.NTERM_1),
+        (npol == 2 ? (; nterm_2 = map(SVector{nband,Int}, tbl.NTERM_2)) : (;))...,
+        x_typ_1 = map(SVector{nband,Int}, tbl.X_TYP_1),
+        (npol == 2 ? (; x_typ_2 = map(SVector{nband,Int}, tbl.X_TYP_2)) : (;))...,
+        y_typ_1 = map(SVector{nband,Int}, tbl.Y_TYP_1),
+        (npol == 2 ? (; y_typ_2 = map(SVector{nband,Int}, tbl.Y_TYP_2)) : (;))...,
+        gain_1 = map(SMatrix{ntab,nband,Float32}, tbl.GAIN_1),
+        (npol == 2 ? (; gain_2 = map(SMatrix{ntab,nband,Float32}, tbl.GAIN_2)) : (;))...,
+        dpfu_1 = map(SVector{nband,Float32}, tbl.SENS_1) .* u"K/Jy",
+        (npol == 2 ? (; dpfu_2 = map(SVector{nband,Float32}, tbl.SENS_2) .* u"K/Jy") : (;))...,
     ))
 end
 
