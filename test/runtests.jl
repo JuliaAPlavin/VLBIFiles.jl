@@ -16,8 +16,7 @@ using TestItemRunner
 # touched again: an existing directory is used exactly as it is, with no fetch, no update and no
 # network access at all. The clone tracks `main` (append-mostly repository, same owner), so a
 # checkout moves forward only when you `git pull` in it. With neither a checkout nor network the
-# testitems gated on `isfile` skip themselves, as they always did; the ones reading the package's
-# own fixtures have nothing to test against and fail.
+# clone fails, and every testitem that needs a data file fails with it.
 @testmodule TestData begin
     export testdata
 
@@ -26,7 +25,7 @@ using TestItemRunner
         if !isdir(dir)
             @info "Cloning the VLBIFiles.jl test-data repository" dir
             success(`git clone --depth 1 https://github.com/aplavin/VLBIFiles.jl-testdata $dir`) ||
-                @warn "Could not clone the test-data repository — tests that need data files will skip" dir
+                error("Could not clone the test-data repository into $dir — tests that need data files cannot run")
         end
         dir
     end
@@ -263,17 +262,13 @@ end
     using AxisKeys
 
     p = testdata("pkg-data/M87_EHT_2018_3644_b3.fits")
-    if !isfile(p)
-        @warn "test file not found, skipping" p
-    else
-        img = VLBI.load(p)
-        KA = KeyedArray(img)
-        @test size(KA) == (128, 128)
-        @test maximum(KA) ≈ 7.676266878722255
-        @test KA[23, 22] ≈ 0.01466615223632145
-        @test axiskeys(KA, :ra)  .|> ustrip ≈ 0.07441406249999923:-0.001171874999999988:-0.07441406249999925
-        @test_throws "key \"BMAJ\" not found" beam(img)
-    end
+    img = VLBI.load(p)
+    KA = KeyedArray(img)
+    @test size(KA) == (128, 128)
+    @test maximum(KA) ≈ 7.676266878722255
+    @test KA[23, 22] ≈ 0.01466615223632145
+    @test axiskeys(KA, :ra)  .|> ustrip ≈ 0.07441406249999923:-0.001171874999999988:-0.07441406249999925
+    @test_throws "key \"BMAJ\" not found" beam(img)
 end
 
 @testitem "uvf simple" tags=[:external_data] setup=[TestData] begin
@@ -1832,83 +1827,79 @@ end
     # file (the instrumental ones).
     pl, pk, pv = testdata("astrogeo/leotest+1.5us.fits"), testdata("misc/K08161.0.FITS"),
                  testdata("vsop/v050c.fits.1-8")
-    if !isfile(pl) || !isfile(pk) || !isfile(pv)
-        @info "Skipping single-polarization aux-table test, files not found in: $(testdata())"
-    else
-        # ── leotest+1.5us (DiFX, 16 bands, RR only): the model tables ────────────────────────────
-        uv = VLBI.load(VLBI.UVData, pl)
-        @test uv.header.stokes == [:RR]
-        imod = interferometer_model(uv)
-        @test length(imod) == 12
-        @test propertynames(imod) == (:time, :interval, :source_rawid, :antenna_no,
-            :gdelay_1, :grate_1, :pdelay_1, :prate_1)
-        @test !hasproperty(imod, :gdelay_2) && !hasproperty(imod, :prate_2)
-        @test imod.time[1] == DateTime("2011-05-10T13:04:00")
-        @test imod.interval[1] ≈ 120u"s"  rtol=1e-6
-        @test eltype(imod.gdelay_1) == SVector{6,Float64} && eltype(imod.pdelay_1) == SMatrix{6,16,Float64,96}
-        @test imod.gdelay_1[1][1] == -0.013831706927609379
-        # the phase-delay polynomial is still the group-delay one scaled by the band frequency
-        ν = ustrip.(u"Hz", band_frequencies(uv))
-        @test all(r -> all(b -> r.pdelay_1[:, b] ≈ r.gdelay_1 .* ν[b], eachindex(ν)), imod)
+    # ── leotest+1.5us (DiFX, 16 bands, RR only): the model tables ────────────────────────────
+    uv = VLBI.load(VLBI.UVData, pl)
+    @test uv.header.stokes == [:RR]
+    imod = interferometer_model(uv)
+    @test length(imod) == 12
+    @test propertynames(imod) == (:time, :interval, :source_rawid, :antenna_no,
+        :gdelay_1, :grate_1, :pdelay_1, :prate_1)
+    @test !hasproperty(imod, :gdelay_2) && !hasproperty(imod, :prate_2)
+    @test imod.time[1] == DateTime("2011-05-10T13:04:00")
+    @test imod.interval[1] ≈ 120u"s"  rtol=1e-6
+    @test eltype(imod.gdelay_1) == SVector{6,Float64} && eltype(imod.pdelay_1) == SMatrix{6,16,Float64,96}
+    @test imod.gdelay_1[1][1] == -0.013831706927609379
+    # the phase-delay polynomial is still the group-delay one scaled by the band frequency
+    ν = ustrip.(u"Hz", band_frequencies(uv))
+    @test all(r -> all(b -> r.pdelay_1[:, b] ≈ r.gdelay_1 .* ν[b], eachindex(ν)), imod)
 
-        mc = model_comps(uv)
-        @test length(mc) == 12
-        @test propertynames(mc) == (:time, :source_rawid, :antenna_no, :atmos, :datmos,
-            :gdelay, :grate, :clock_1, :dclock_1)
-        @test !hasproperty(mc, :clock_2)
-        @test mc.atmos[1] ≈ 1.1563606613748126e-8u"s" && mc.gdelay[1] ≈ -0.013830658377615993u"s"
-        @test mc.clock_1[1] ≈ 1.05e-6u"s"
+    mc = model_comps(uv)
+    @test length(mc) == 12
+    @test propertynames(mc) == (:time, :source_rawid, :antenna_no, :atmos, :datmos,
+        :gdelay, :grate, :clock_1, :dclock_1)
+    @test !hasproperty(mc, :clock_2)
+    @test mc.atmos[1] ≈ 1.1563606613748126e-8u"s" && mc.gdelay[1] ≈ -0.013830658377615993u"s"
+    @test mc.clock_1[1] ≈ 1.05e-6u"s"
 
-        # a table with no rows at all is still single-polarization, and says so the same way
-        ts = system_temperature(uv)
-        @test isempty(ts) && !hasproperty(ts, :tsys_2)
+    # a table with no rows at all is still single-polarization, and says so the same way
+    ts = system_temperature(uv)
+    @test isempty(ts) && !hasproperty(ts, :tsys_2)
 
-        # ── K08161.0 (DiFX, 16 bands, RR only) ───────────────────────────────────────────────────
-        uvk = VLBI.load(VLBI.UVData, pk)
-        @test length(interferometer_model(uvk)) == 4 && !hasproperty(interferometer_model(uvk), :gdelay_2)
-        mck = model_comps(uvk)
-        @test length(mck) == 4 && !hasproperty(mck, :clock_2)
-        @test mck.time[1] == DateTime("2008-06-09T07:00:00")
-        @test mck.atmos[1] ≈ 1.2618856429456137e-8u"s" && mck.clock_1[1] ≈ 2.6321200000001123e-5u"s"
-        gck = gain_curve(uvk)
-        @test isempty(gck) && !hasproperty(gck, :dpfu_2)
+    # ── K08161.0 (DiFX, 16 bands, RR only) ───────────────────────────────────────────────────
+    uvk = VLBI.load(VLBI.UVData, pk)
+    @test length(interferometer_model(uvk)) == 4 && !hasproperty(interferometer_model(uvk), :gdelay_2)
+    mck = model_comps(uvk)
+    @test length(mck) == 4 && !hasproperty(mck, :clock_2)
+    @test mck.time[1] == DateTime("2008-06-09T07:00:00")
+    @test mck.atmos[1] ≈ 1.2618856429456137e-8u"s" && mck.clock_1[1] ≈ 2.6321200000001123e-5u"s"
+    gck = gain_curve(uvk)
+    @test isempty(gck) && !hasproperty(gck, :dpfu_2)
 
-        # ── v050c (VSOP, VLBA hardware correlator, 2 bands, LL only): the instrumental tables ────
-        uvv = VLBI.load(VLBI.UVData, pv)
-        @test uvv.header.stokes == [:LL]
-        pc = phase_cal(uvv)
-        @test length(pc) == 2
-        @test propertynames(pc) == (:time, :interval, :source_rawid, :antenna_no, :freq_1, :pcal_1, :cable_cal)
-        @test !hasproperty(pc, :freq_2) && !hasproperty(pc, :pcal_2)
-        @test pc.time[1] == DateTime("1999-04-01T20:01:19.766")
-        @test pc.antenna_no == [1, 3]
-        @test eltype(pc.pcal_1) == SMatrix{3,2,ComplexF32,6}
-        # 3 tones per band; band 1 is not even monotonic in tone frequency, which is harmless here —
-        # both bands are upper sideband, so no band is classified or transformed at all
-        @test all(fw -> fw.sideband == 1, uvv.freq_windows)
-        @test VLBIFiles._lsb_bands(uvv, 2) === nothing
-        @test pc.freq_1[1] ≈ [4.801 4.817; 4.813 4.829; 4.802 4.818]u"GHz"
-        @test pc.cable_cal[1] ≈ 7.42640869140625e-10u"s"
-        FITS(pv) do f
-            hdu = f["PHASE-CAL"]
-            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
-            @test all((1, 2)) do k
-                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 3, 2) &&
-                    pc.pcal_1[k] == complex.(reshape(re[:, k], 3, 2), reshape(im[:, k], 3, 2))
-            end
+    # ── v050c (VSOP, VLBA hardware correlator, 2 bands, LL only): the instrumental tables ────
+    uvv = VLBI.load(VLBI.UVData, pv)
+    @test uvv.header.stokes == [:LL]
+    pc = phase_cal(uvv)
+    @test length(pc) == 2
+    @test propertynames(pc) == (:time, :interval, :source_rawid, :antenna_no, :freq_1, :pcal_1, :cable_cal)
+    @test !hasproperty(pc, :freq_2) && !hasproperty(pc, :pcal_2)
+    @test pc.time[1] == DateTime("1999-04-01T20:01:19.766")
+    @test pc.antenna_no == [1, 3]
+    @test eltype(pc.pcal_1) == SMatrix{3,2,ComplexF32,6}
+    # 3 tones per band; band 1 is not even monotonic in tone frequency, which is harmless here —
+    # both bands are upper sideband, so no band is classified or transformed at all
+    @test all(fw -> fw.sideband == 1, uvv.freq_windows)
+    @test VLBIFiles._lsb_bands(uvv, 2) === nothing
+    @test pc.freq_1[1] ≈ [4.801 4.817; 4.813 4.829; 4.802 4.818]u"GHz"
+    @test pc.cable_cal[1] ≈ 7.42640869140625e-10u"s"
+    FITS(pv) do f
+        hdu = f["PHASE-CAL"]
+        fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+        @test all((1, 2)) do k
+            ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 3, 2) &&
+                pc.pcal_1[k] == complex.(reshape(re[:, k], 3, 2), reshape(im[:, k], 3, 2))
         end
-
-        tsv = system_temperature(uvv)
-        @test length(tsv) == 6 && !hasproperty(tsv, :tsys_2)
-        @test propertynames(tsv) == (:time, :interval, :source_rawid, :antenna_no, :tsys_1)
-        @test tsv.tsys_1[1] ≈ [56.566113, 58.806274]u"K"  rtol=1e-6
-
-        gcv = gain_curve(uvv)
-        @test length(gcv) == 4 && !hasproperty(gcv, :dpfu_2) && !hasproperty(gcv, :nterm_2)
-        @test gcv.antenna_no == [1, 2, 3, 6]   # BR, HN, NL and SC: the stations with a curve
-        @test gcv.dpfu_1[1] ≈ fill(0.128, 2)u"K/Jy"  rtol=1e-6
-        @test gcv.nterm_1[1] == fill(1, 2) && gcv.gain_1[1][:, 1] == [1, 0, 0, 0, 0, 0]
     end
+
+    tsv = system_temperature(uvv)
+    @test length(tsv) == 6 && !hasproperty(tsv, :tsys_2)
+    @test propertynames(tsv) == (:time, :interval, :source_rawid, :antenna_no, :tsys_1)
+    @test tsv.tsys_1[1] ≈ [56.566113, 58.806274]u"K"  rtol=1e-6
+
+    gcv = gain_curve(uvv)
+    @test length(gcv) == 4 && !hasproperty(gcv, :dpfu_2) && !hasproperty(gcv, :nterm_2)
+    @test gcv.antenna_no == [1, 2, 3, 6]   # BR, HN, NL and SC: the stations with a curve
+    @test gcv.dpfu_1[1] ≈ fill(0.128, 2)u"K/Jy"  rtol=1e-6
+    @test gcv.nterm_1[1] == fill(1, 2) && gcv.gain_1[1][:, 1] == [1, 0, 0, 0, 0, 0]
 end
 
 @testitem "CORRVERS parsing (unit)" begin
@@ -2038,65 +2029,61 @@ end
     # the published excerpt keeps this scan and every auxiliary table verbatim, so every assertion
     # below holds on it exactly as on the 5.9 GB original it was cut from
     p = testdata("vlba-difx/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.excerpt.idifits")
-    if !isfile(p)
-        @info "Skipping BL178AC lower-sideband acceptance test, file not found: $p"
-    else
-        uv = VLBI.load(VLBI.UVData, p)
-        # VLBA 15 GHz, 8 IFs alternating LSB/USB, 16 channels × 0.5 MHz
-        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
-        nchan = 16
-        wt = VLBIFiles.uvtable_wide(uv)
+    uv = VLBI.load(VLBI.UVData, p)
+    # VLBA 15 GHz, 8 IFs alternating LSB/USB, 16 channels × 0.5 MHz
+    @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
+    nchan = 16
+    wt = VLBIFiles.uvtable_wide(uv)
 
-        # scan 4 of the session (3C84 = 0316+413), baseline KP–LA, RR
-        t1, t2 = DateTime("2011-12-12T02:09:30"), DateTime("2011-12-12T02:12:44")
-        ix = findall(i -> t1 ≤ wt.datetime[i] ≤ t2 &&
-                          Set(wt.baseline[i].antennas) == Set((:KP, :LA)), eachindex(wt))
-        @test !isempty(ix)
-        s = findfirst(==(:RR), uv.header.stokes)
-        vis = [[wt.visibility[i][s, k] for k in 1:8nchan] for i in ix]
-        freqs = axiskeys(wt.visibility[ix[1]], :freq)
-        # per-IF delay from the adjacent-channel phase step, channels in ascending sky frequency
-        delays = map(1:8) do b
-            ks = collect((b - 1) * nchan + 1 : b * nchan)
-            ks = ks[sortperm(freqs[ks])]
-            acc = sum(v -> sum(j -> conj(v[ks[j]]) * v[ks[j + 1]], 1:nchan-1), vis)
-            angle(acc) / (2π * ustrip(u"Hz", freqs[ks[2]] - freqs[ks[1]])) * 1e9
-        end
-        # ONE physical delay: all 8 IFs agree in sign and magnitude (the overall sign is that of the
-        # file's baseline orientation). Before the sideband conjugation the four LSB IFs read
-        # −90…−108 ns against the USB IFs' +82…+106 ns — one delay with two signs.
-        @test allequal(sign.(delays))
-        @test all(d -> 80 < abs(d) < 110, delays)
-        @test 90 < abs(median(delays)) < 105
-
-        # the tone phasors are on the same convention: a station's instrumental phase wander is common
-        # to its whole comb, so the per-IF tone phases of one station correlate POSITIVELY across
-        # sidebands (they correlated −0.97 before `_tones_to_sky`)
-        pc = phase_cal(uv)
-        # DIFX-2.0.1: ascending PC_FREQ, but values conjugated and in reversed tone order (the two
-        # difx2fits bugs DiFX 2.1 fixed) — the `:values` class, which leaves PC_FREQ alone
-        @test VLBIFiles._corrvers(uv) == "DIFX-2.0.1"
-        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 8), pc.freq_1, "DIFX-2.0.1", "PC_FREQ_1") ==
-              [:values, :none, :values, :none, :values, :none, :values, :none]
-        @test all(m -> issorted(m[:, 1]) && issorted(m[:, 2]), pc.freq_1)   # ascending in every band
-        @test pc.freq_1 == pc.freq_2
-        FITS(p) do f
-            hdu = f["PHASE-CAL"]
-            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
-            @test all((1, 2, 9000, length(pc))) do k
-                raw = complex.(reshape(re[:, k], 2, 8), reshape(im[:, k], 2, 8))
-                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 8) &&            # PC_FREQ verbatim
-                    pc.pcal_1[k][:, 2:2:8] == raw[:, 2:2:8] &&                        # USB bands verbatim
-                    pc.pcal_1[k][:, 1:2:7] == conj.(raw[[2, 1], 1:2:7])               # LSB conj + reversed
-            end
-        end
-        ks = findall(==(1), pc.antenna_no)
-        wrapπ(x) = rem(x, 2π, RoundNearest)
-        φ = [(z1 = pc.pcal_1[k][1, b]; z2 = pc.pcal_1[k][2, b];
-              wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)) for k in ks, b in 1:8]
-        δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:8])
-        @test all(b -> cor(δ[:, b], δ[:, b + 1]) > 0.9, 1:2:7)     # LSB vs USB of the same BBC pair
+    # scan 4 of the session (3C84 = 0316+413), baseline KP–LA, RR
+    t1, t2 = DateTime("2011-12-12T02:09:30"), DateTime("2011-12-12T02:12:44")
+    ix = findall(i -> t1 ≤ wt.datetime[i] ≤ t2 &&
+                      Set(wt.baseline[i].antennas) == Set((:KP, :LA)), eachindex(wt))
+    @test !isempty(ix)
+    s = findfirst(==(:RR), uv.header.stokes)
+    vis = [[wt.visibility[i][s, k] for k in 1:8nchan] for i in ix]
+    freqs = axiskeys(wt.visibility[ix[1]], :freq)
+    # per-IF delay from the adjacent-channel phase step, channels in ascending sky frequency
+    delays = map(1:8) do b
+        ks = collect((b - 1) * nchan + 1 : b * nchan)
+        ks = ks[sortperm(freqs[ks])]
+        acc = sum(v -> sum(j -> conj(v[ks[j]]) * v[ks[j + 1]], 1:nchan-1), vis)
+        angle(acc) / (2π * ustrip(u"Hz", freqs[ks[2]] - freqs[ks[1]])) * 1e9
     end
+    # ONE physical delay: all 8 IFs agree in sign and magnitude (the overall sign is that of the
+    # file's baseline orientation). Before the sideband conjugation the four LSB IFs read
+    # −90…−108 ns against the USB IFs' +82…+106 ns — one delay with two signs.
+    @test allequal(sign.(delays))
+    @test all(d -> 80 < abs(d) < 110, delays)
+    @test 90 < abs(median(delays)) < 105
+
+    # the tone phasors are on the same convention: a station's instrumental phase wander is common
+    # to its whole comb, so the per-IF tone phases of one station correlate POSITIVELY across
+    # sidebands (they correlated −0.97 before `_tones_to_sky`)
+    pc = phase_cal(uv)
+    # DIFX-2.0.1: ascending PC_FREQ, but values conjugated and in reversed tone order (the two
+    # difx2fits bugs DiFX 2.1 fixed) — the `:values` class, which leaves PC_FREQ alone
+    @test VLBIFiles._corrvers(uv) == "DIFX-2.0.1"
+    @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 8), pc.freq_1, "DIFX-2.0.1", "PC_FREQ_1") ==
+          [:values, :none, :values, :none, :values, :none, :values, :none]
+    @test all(m -> issorted(m[:, 1]) && issorted(m[:, 2]), pc.freq_1)   # ascending in every band
+    @test pc.freq_1 == pc.freq_2
+    FITS(p) do f
+        hdu = f["PHASE-CAL"]
+        fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+        @test all((1, 2, 9000, length(pc))) do k
+            raw = complex.(reshape(re[:, k], 2, 8), reshape(im[:, k], 2, 8))
+            ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 8) &&            # PC_FREQ verbatim
+                pc.pcal_1[k][:, 2:2:8] == raw[:, 2:2:8] &&                        # USB bands verbatim
+                pc.pcal_1[k][:, 1:2:7] == conj.(raw[[2, 1], 1:2:7])               # LSB conj + reversed
+        end
+    end
+    ks = findall(==(1), pc.antenna_no)
+    wrapπ(x) = rem(x, 2π, RoundNearest)
+    φ = [(z1 = pc.pcal_1[k][1, b]; z2 = pc.pcal_1[k][2, b];
+          wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)) for k in ks, b in 1:8]
+    δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:8])
+    @test all(b -> cor(δ[:, b], δ[:, b + 1]) > 0.9, 1:2:7)     # LSB vs USB of the same BBC pair
 end
 
 @testitem "FITS-IDI lower-sideband acceptance, DiFX 2.1 (BL178AL)" tags=[:external_data] setup=[TestData] begin
@@ -2118,81 +2105,77 @@ end
     # as for BL178AC: the excerpt carries the whole scan and every table verbatim, so the
     # assertions read the same values as on the 5.0 GB original
     p = testdata("vlba-difx/VLBA_BL178AL_bl178al_BIN0_SRC0_0_120712T141309.excerpt.idifits")
-    if !isfile(p)
-        @info "Skipping BL178AL DiFX 2.1 lower-sideband acceptance test, file not found: $p"
-    else
-        uv = VLBI.load(VLBI.UVData, p)
-        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
-        @test VLBIFiles._corrvers(uv) == "DIFX-2.1"
-        nchan = 16
+    uv = VLBI.load(VLBI.UVData, p)
+    @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
+    @test VLBIFiles._corrvers(uv) == "DIFX-2.1"
+    nchan = 16
 
-        # ── PHASE-CAL: nothing is transformed, and the file is returned verbatim ──────────────────
-        pc = phase_cal(uv)
-        @test length(pc) == 16751
-        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 8), pc.freq_1, "DIFX-2.1", "PC_FREQ_1") ==
-              fill(:none, 8)                                        # every band, LSB ones included
-        @test all(m -> issorted(m[:, 1]) && issorted(m[:, 2]), pc.freq_1)   # ascending as written
-        @test pc.freq_1 == pc.freq_2
-        FITS(p) do f
-            hdu = f["PHASE-CAL"]
-            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
-            @test all((1, 2, 9000, length(pc))) do k
-                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 8) &&
-                    pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 8), reshape(im[:, k], 2, 8))
-            end
+    # ── PHASE-CAL: nothing is transformed, and the file is returned verbatim ──────────────────
+    pc = phase_cal(uv)
+    @test length(pc) == 16751
+    @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 8), pc.freq_1, "DIFX-2.1", "PC_FREQ_1") ==
+          fill(:none, 8)                                        # every band, LSB ones included
+    @test all(m -> issorted(m[:, 1]) && issorted(m[:, 2]), pc.freq_1)   # ascending as written
+    @test pc.freq_1 == pc.freq_2
+    FITS(p) do f
+        hdu = f["PHASE-CAL"]
+        fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+        @test all((1, 2, 9000, length(pc))) do k
+            ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 8) &&
+                pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 8), reshape(im[:, k], 2, 8))
         end
-
-        # ...and that verbatim table is already the physical one. Same statistic as on BL178AC — a
-        # station's instrumental phase wander is common to its whole comb, so the per-IF band-centre
-        # tone phases must correlate POSITIVELY across sidebands — over every antenna and every IF
-        # pair, since single IFs do drop out (BR's IF 7 here). Measured: LSB–USB pairs +0.994 (median
-        # of 144), 97 % positive. Conjugating the LSB tones, as the reader did unconditionally before
-        # the version gate, gives exactly −0.994 — this is the assertion that revert breaks.
-        wrapπ(x) = rem(x, 2π, RoundNearest)
-        sb = map(fw -> fw.sideband, uv.freq_windows)
-        same, cross = Float64[], Float64[]
-        for ant in unique(pc.antenna_no)
-            ks = findall(==(ant), pc.antenna_no)
-            length(ks) < 30 && continue
-            φ = [(z1 = pc.pcal_1[k][1, b]; z2 = pc.pcal_1[k][2, b];
-                  wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)) for k in ks, b in 1:8]
-            δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:8])
-            for i in 1:8, j in i+1:8
-                push!(sb[i] == sb[j] ? same : cross, cor(δ[:, i], δ[:, j]))
-            end
-        end
-        @test length(cross) == 144 && length(same) == 108
-        @test median(cross) > 0.9 && mean(>(0), cross) > 0.95
-        # the same-sideband pairs are the control: no transform can touch them, so they stay +0.994
-        # whichever convention the reader picks, and they show the +0.994 above is not a fluke of the
-        # statistic itself
-        @test median(same) > 0.9 && mean(>(0), same) > 0.95
-
-        # ── UV_DATA: unaffected by all of the above, still baseband, still conjugated at read ─────
-        @test VLBIFiles._sideband_imsign(uv.freq_windows) ==
-              repeat(Int8[-1, 1], inner=nchan, outer=4)
-        wt = VLBIFiles.uvtable_wide(uv)
-        # 0923+392 (4C 39.25), the strongest scan of the session, baseline FD–LA, RR
-        t1, t2 = DateTime("2012-06-25T23:31:14"), DateTime("2012-06-25T23:36:00")
-        ix = findall(i -> t1 ≤ wt.datetime[i] ≤ t2 &&
-                          Set(wt.baseline[i].antennas) == Set((:FD, :LA)), eachindex(wt))
-        @test length(ix) == 111
-        s = findfirst(==(:RR), uv.header.stokes)
-        freqs = axiskeys(wt.visibility[ix[1]], :freq)
-        delays = map(1:8) do b
-            ks = collect((b - 1) * nchan + 1 : b * nchan)
-            ks = ks[sortperm(freqs[ks])]
-            acc = sum(i -> sum(j -> conj(wt.visibility[i][s, ks[j]]) * wt.visibility[i][s, ks[j + 1]],
-                               1:nchan-1), ix)
-            angle(acc) / (2π * ustrip(u"Hz", freqs[ks[2]] - freqs[ks[1]])) * 1e9
-        end
-        # ONE physical delay across all 8 IFs: −79.6, −78.9, −51.2, −37.9, −51.2, −53.6, −57.4, −55.9 ns.
-        # In the file the four LSB IFs carry the first, third, fifth and seventh of those with the sign
-        # flipped (+79.6, +51.2, +51.2, +57.4) — one delay with two signs until the conjugation.
-        @test allequal(sign.(delays))
-        @test all(d -> 35 < abs(d) < 85, delays)
-        @test 50 < abs(median(delays)) < 60
     end
+
+    # ...and that verbatim table is already the physical one. Same statistic as on BL178AC — a
+    # station's instrumental phase wander is common to its whole comb, so the per-IF band-centre
+    # tone phases must correlate POSITIVELY across sidebands — over every antenna and every IF
+    # pair, since single IFs do drop out (BR's IF 7 here). Measured: LSB–USB pairs +0.994 (median
+    # of 144), 97 % positive. Conjugating the LSB tones, as the reader did unconditionally before
+    # the version gate, gives exactly −0.994 — this is the assertion that revert breaks.
+    wrapπ(x) = rem(x, 2π, RoundNearest)
+    sb = map(fw -> fw.sideband, uv.freq_windows)
+    same, cross = Float64[], Float64[]
+    for ant in unique(pc.antenna_no)
+        ks = findall(==(ant), pc.antenna_no)
+        length(ks) < 30 && continue
+        φ = [(z1 = pc.pcal_1[k][1, b]; z2 = pc.pcal_1[k][2, b];
+              wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)) for k in ks, b in 1:8]
+        δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:8])
+        for i in 1:8, j in i+1:8
+            push!(sb[i] == sb[j] ? same : cross, cor(δ[:, i], δ[:, j]))
+        end
+    end
+    @test length(cross) == 144 && length(same) == 108
+    @test median(cross) > 0.9 && mean(>(0), cross) > 0.95
+    # the same-sideband pairs are the control: no transform can touch them, so they stay +0.994
+    # whichever convention the reader picks, and they show the +0.994 above is not a fluke of the
+    # statistic itself
+    @test median(same) > 0.9 && mean(>(0), same) > 0.95
+
+    # ── UV_DATA: unaffected by all of the above, still baseband, still conjugated at read ─────
+    @test VLBIFiles._sideband_imsign(uv.freq_windows) ==
+          repeat(Int8[-1, 1], inner=nchan, outer=4)
+    wt = VLBIFiles.uvtable_wide(uv)
+    # 0923+392 (4C 39.25), the strongest scan of the session, baseline FD–LA, RR
+    t1, t2 = DateTime("2012-06-25T23:31:14"), DateTime("2012-06-25T23:36:00")
+    ix = findall(i -> t1 ≤ wt.datetime[i] ≤ t2 &&
+                      Set(wt.baseline[i].antennas) == Set((:FD, :LA)), eachindex(wt))
+    @test length(ix) == 111
+    s = findfirst(==(:RR), uv.header.stokes)
+    freqs = axiskeys(wt.visibility[ix[1]], :freq)
+    delays = map(1:8) do b
+        ks = collect((b - 1) * nchan + 1 : b * nchan)
+        ks = ks[sortperm(freqs[ks])]
+        acc = sum(i -> sum(j -> conj(wt.visibility[i][s, ks[j]]) * wt.visibility[i][s, ks[j + 1]],
+                           1:nchan-1), ix)
+        angle(acc) / (2π * ustrip(u"Hz", freqs[ks[2]] - freqs[ks[1]])) * 1e9
+    end
+    # ONE physical delay across all 8 IFs: −79.6, −78.9, −51.2, −37.9, −51.2, −53.6, −57.4, −55.9 ns.
+    # In the file the four LSB IFs carry the first, third, fifth and seventh of those with the sign
+    # flipped (+79.6, +51.2, +51.2, +57.4) — one delay with two signs until the conjugation.
+    @test allequal(sign.(delays))
+    @test all(d -> 35 < abs(d) < 85, delays)
+    @test 50 < abs(median(delays)) < 60
 end
 
 @testitem "PHASE-CAL single-tone lower-sideband bands (bw089)" tags=[:external_data] setup=[TestData] begin
@@ -2205,27 +2188,23 @@ end
     # any file of this shape — can pin the phase sense. The values are returned as they are on disk,
     # with a warning saying so, instead of the version error a one-tone file could never answer.
     p = testdata("astrogeo/2008_05_04_bw089_03.fits")
-    if !isfile(p)
-        @info "Skipping bw089 single-tone PHASE-CAL test, file not found: $p"
-    else
-        uv = VLBI.load(VLBI.UVData, p)
-        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1]
-        @test VLBIFiles._corrvers(uv) === nothing
-        pc = @test_warn "single tone" phase_cal(uv)
-        @test length(pc) == 9                       # 9 antennas x 1 record
-        @test eltype(pc.pcal_1) == SMatrix{1,4,ComplexF32,4}
-        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, nothing, "PC_FREQ_1") ==
-              [:none, :none, :none, :none]
-        FITS(p) do f
-            hdu = f["PHASE-CAL"]
-            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
-            fq2, re2, im2 = read(hdu, "PC_FREQ_2"), read(hdu, "PC_REAL_2"), read(hdu, "PC_IMAG_2")
-            @test all(1:length(pc)) do k         # every value verbatim, LSB bands included
-                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 1, 4) &&
-                    ustrip.(u"Hz", pc.freq_2[k]) == reshape(fq2[:, k], 1, 4) &&
-                    pc.pcal_1[k] == complex.(reshape(re[:, k], 1, 4), reshape(im[:, k], 1, 4)) &&
-                    pc.pcal_2[k] == complex.(reshape(re2[:, k], 1, 4), reshape(im2[:, k], 1, 4))
-            end
+    uv = VLBI.load(VLBI.UVData, p)
+    @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1]
+    @test VLBIFiles._corrvers(uv) === nothing
+    pc = @test_warn "single tone" phase_cal(uv)
+    @test length(pc) == 9                       # 9 antennas x 1 record
+    @test eltype(pc.pcal_1) == SMatrix{1,4,ComplexF32,4}
+    @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 4), pc.freq_1, nothing, "PC_FREQ_1") ==
+          [:none, :none, :none, :none]
+    FITS(p) do f
+        hdu = f["PHASE-CAL"]
+        fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+        fq2, re2, im2 = read(hdu, "PC_FREQ_2"), read(hdu, "PC_REAL_2"), read(hdu, "PC_IMAG_2")
+        @test all(1:length(pc)) do k         # every value verbatim, LSB bands included
+            ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 1, 4) &&
+                ustrip.(u"Hz", pc.freq_2[k]) == reshape(fq2[:, k], 1, 4) &&
+                pc.pcal_1[k] == complex.(reshape(re[:, k], 1, 4), reshape(im[:, k], 1, 4)) &&
+                pc.pcal_2[k] == complex.(reshape(re2[:, k], 1, 4), reshape(im2[:, k], 1, 4))
         end
     end
 end
@@ -2239,45 +2218,41 @@ end
     # fixes of 2012-05 and did not carry them, which this file (correlated 2012-12) shows directly —
     # see `_tone_sideband_ops` for the statistics. It is therefore the DiFX ≤ 2.0.1 class, `:values`.
     p = testdata("astrogeo/2012_04_17_raes03v_C_01.excerpt.fits")
-    if !isfile(p)
-        @info "Skipping DiFX-ra PHASE-CAL test, file not found: $p"
-    else
-        uv = VLBI.load(VLBI.UVData, p)
-        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1]
-        @test VLBIFiles._corrvers(uv) == "DiFX-ra"
-        @test VLBIFiles._difx_version("DiFX-ra") === nothing      # it names no release, and never will
-        pc = phase_cal(uv)
-        @test length(pc) == 371
-        @test eltype(pc.pcal_1) == SMatrix{2,2,ComplexF32,4}
-        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 2), pc.freq_1, "DiFX-ra", "PC_FREQ_1") ==
-              [:values, :none]
-        @test all(m -> issorted(m[:, 1]) && issorted(m[:, 2]), pc.freq_1)   # ascending in every band
-        @test pc.freq_1 == pc.freq_2
-        FITS(p) do f
-            hdu = f["PHASE-CAL"]
-            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
-            @test all((1, 2, 200, length(pc))) do k
-                raw = complex.(reshape(re[:, k], 2, 2), reshape(im[:, k], 2, 2))
-                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 2) &&   # PC_FREQ verbatim
-                    pc.pcal_1[k][:, 2] == raw[:, 2] &&                       # the USB band verbatim
-                    pc.pcal_1[k][:, 1] == conj.(raw[[2, 1], 1])              # LSB conj + reversed
-            end
+    uv = VLBI.load(VLBI.UVData, p)
+    @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1]
+    @test VLBIFiles._corrvers(uv) == "DiFX-ra"
+    @test VLBIFiles._difx_version("DiFX-ra") === nothing      # it names no release, and never will
+    pc = phase_cal(uv)
+    @test length(pc) == 371
+    @test eltype(pc.pcal_1) == SMatrix{2,2,ComplexF32,4}
+    @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 2), pc.freq_1, "DiFX-ra", "PC_FREQ_1") ==
+          [:values, :none]
+    @test all(m -> issorted(m[:, 1]) && issorted(m[:, 2]), pc.freq_1)   # ascending in every band
+    @test pc.freq_1 == pc.freq_2
+    FITS(p) do f
+        hdu = f["PHASE-CAL"]
+        fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+        @test all((1, 2, 200, length(pc))) do k
+            raw = complex.(reshape(re[:, k], 2, 2), reshape(im[:, k], 2, 2))
+            ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 2) &&   # PC_FREQ verbatim
+                pc.pcal_1[k][:, 2] == raw[:, 2] &&                       # the USB band verbatim
+                pc.pcal_1[k][:, 1] == conj.(raw[[2, 1], 1])              # LSB conj + reversed
         end
-
-        # the acceptance statistic: a station's instrumental phase wander is common to its whole comb,
-        # so the band-centre tone phases of one station must correlate POSITIVELY across the sidebands.
-        # As stored they correlate −0.941; only conjugating the LSB band (which `:values` does) turns
-        # that around, and the tone-order half of the transform is what keeps the tone-pair delay put.
-        wrapπ(x) = rem(x, 2π, RoundNearest)
-        midphase(z1, z2) = wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)
-        cors = map(Iterators.product(unique(pc.antenna_no), (pc.pcal_1, pc.pcal_2))) do (a, vals)
-            ks = findall(==(a), pc.antenna_no)
-            φ = [midphase(vals[k][1, b], vals[k][2, b]) for k in ks, b in 1:2]
-            δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:2])
-            cor(δ[:, 1], δ[:, 2])
-        end
-        @test length(cors) == 8 && all(>(0), cors) && median(cors) > 0.9
     end
+
+    # the acceptance statistic: a station's instrumental phase wander is common to its whole comb,
+    # so the band-centre tone phases of one station must correlate POSITIVELY across the sidebands.
+    # As stored they correlate −0.941; only conjugating the LSB band (which `:values` does) turns
+    # that around, and the tone-order half of the transform is what keeps the tone-pair delay put.
+    wrapπ(x) = rem(x, 2π, RoundNearest)
+    midphase(z1, z2) = wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)
+    cors = map(Iterators.product(unique(pc.antenna_no), (pc.pcal_1, pc.pcal_2))) do (a, vals)
+        ks = findall(==(a), pc.antenna_no)
+        φ = [midphase(vals[k][1, b], vals[k][2, b]) for k in ks, b in 1:2]
+        δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:2])
+        cor(δ[:, 1], δ[:, 2])
+    end
+    @test length(cors) == 8 && all(>(0), cors) && median(cors) > 0.9
 end
 
 @testitem "PHASE-CAL all-upper-sideband fast path (BD152IE)" tags=[:external_data] setup=[TestData] begin
@@ -2347,14 +2322,7 @@ end
     # combinations. Three of them were too large to publish whole, so the test-data repository
     # carries `.excerpt` copies: fewer visibility groups, every table (`AIPS FQ` included) verbatim,
     # which is all these assertions read.
-    function withfile(f, rel)
-        p = testdata(rel)
-        if isfile(p)
-            f(p)
-        else
-            @info "Skipping FQ sign convention test, file not found: $p"
-        end
-    end
+    withfile(f, rel) = f(testdata(rel))
 
     # GMRT GVFITS, lower sideband: CH WIDTH = -125000, TOTAL BANDWIDTH = +1.6e7, SIDEBAND = +1.
     # Reference axis from AIPS TABFQ (casacore and pyuvdata agree): step -125000 Hz.
@@ -2418,74 +2386,70 @@ end
     # the components are identified by position; AIPS FITLD reads both spellings the same way. Both
     # files below are real observations from the EVN archive and cover the two JIVE correlators.
     pn, pe = testdata("jive/n09q2_1_1-shortened.IDI1"), testdata("jive/ep075f_WSRT.IDI1")
-    if !isfile(pn) || !isfile(pe)
-        @info "Skipping JIVE zero-based COMPLEX axis test, files not found in: $(testdata("jive"))"
-    else
-        # ── SFXC (EVN, 43 GHz, 8 bands x 16 channels, LL only): the plain reading test ────────────
-        uv = VLBI.load(VLBI.UVData, pn)
-        @test uv.header.stokes == [:LL]
-        @test map(fw -> fw.sideband, uv.freq_windows) == fill(Int8(1), 8)
-        wt = VLBIFiles.uvtable_wide(uv)
-        @test length(wt) == 1062
-        vis = [wt.visibility[i][1, k] for i in eachindex(wt), k in 1:8*16]
-        @test count(!iszero, vis) / length(vis) > 0.9
-        @test 0 < median(abs.(vis)) < Inf
-        FITS(pn) do f
-            fh = read_header(f["UV_DATA"])
-            @test (fh["MAXIS1"], fh["CRVAL1"], fh["CDELT1"], fh["CRPIX1"]) == (3, 0.0, 1.0, 1.0)  # the trigger
-            fq = f["FREQUENCY"]
-            bandfreq, ch_width = vec(read(fq, "BANDFREQ")), vec(read(fq, "CH_WIDTH"))
-            frq = [fh["REF_FREQ"] + bandfreq[b] + (k - 1) * ch_width[b] for b in 1:8 for k in 1:16]
-            # band frequencies are carried as Float32 (~4 kHz at 43 GHz), hence a tolerance in channels
-            @test maximum(abs, ustrip.(u"Hz", axiskeys(wt.visibility[1], :freq)) .- frq) < 0.01 * ch_width[1]
-        end
-
-        # ── WSRT/DZB (EVN, 4.9 GHz, 8 bands x 64 channels, 4 stokes) ─────────────────────────────
-        uv = VLBI.load(VLBI.UVData, pe)
-        # DZB carries the sideband in the sign of CH_WIDTH and writes SIDEBAND = +1 throughout, so it is
-        # the OR-rule of `read_freqs` that resolves the alternating pairs
-        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
-        wt = VLBIFiles.uvtable_wide(uv)
-        @test length(wt) == 3150
-        nb, nch = length(uv.freq_windows), uv.freq_windows[1].nchan
-        frq = ustrip.(u"Hz", axiskeys(wt.visibility[1], :freq))
-        # the two bands of a pair share their BANDFREQ and run in opposite directions about that LO
-        @test all(b -> frq[(b-1)*nch + 1] == frq[b*nch + 1], 1:2:nb)
-        @test all(b -> issorted(frq[(b-1)*nch+1 : b*nch], rev=(uv.freq_windows[b].sideband < 0)), 1:nb)
-
-        # End-to-end conjugation check, the statistic of the DZB verdict: a station delay is one
-        # physical quantity, so the per-band delay of an LSB band must agree in sign with that of its
-        # USB partner. Computed from what VLBIFiles returns -- its channel frequencies (which descend
-        # within an LSB band) and its `_sideband_imsign` conjugation. Without the conjugation every LSB
-        # delay comes out negated, i.e. the agreement below becomes its own complement (7 %).
-        sb = map(fw -> fw.sideband, uv.freq_windows)
-        tl, tu, cohs = Float64[], Float64[], Float64[]
-        for bl in unique(wt.baseline)
-            bl.antennas[1] == bl.antennas[2] && continue
-            ix = findall(==(bl), wt.baseline)
-            length(ix) < 20 && continue
-            τ, coh = map(1:nb) do b
-                ks = (b - 1) * nch + 1 : b * nch
-                acc, den = zero(ComplexF64), 0.0
-                for i in ix, s in 1:2, k in ks[begin:end-1]   # the two parallel-hand stokes
-                    (wt.weight[i][s, k] > 0 && wt.weight[i][s, k + 1] > 0) || continue
-                    p = conj(wt.visibility[i][s, k]) * wt.visibility[i][s, k + 1]
-                    acc += p; den += abs(p)
-                end
-                (angle(acc) / (2π * (frq[ks[2]] - frq[ks[1]])) * 1e9, abs(acc) / den)
-            end |> x -> (first.(x), last.(x))
-            for b in 1:2:nb
-                lo, hi = sb[b] < 0 ? (b, b + 1) : (b + 1, b)
-                push!(tl, τ[lo]); push!(tu, τ[hi]); push!(cohs, min(coh[lo], coh[hi]))
-            end
-        end
-        # only pairs whose USB delay is coherent and well away from zero, where the sign is meaningful
-        strong = findall(i -> cohs[i] > 0.5 && abs(tu[i]) > 1, eachindex(tu))
-        @test length(strong) ≥ 200
-        @test mean(i -> sign(tl[i]) == sign(tu[i]), strong) > 0.9          # 93.2 % of 251 pairs
-        @test median(abs(tl[i] - tu[i]) for i in strong) < 1.5             # 0.63 ns, against 5.45 ns...
-        @test median(abs(tu[i]) for i in strong) > 2                       # ...for |τ_L + τ_U|, on a 3.1 ns delay
+    # ── SFXC (EVN, 43 GHz, 8 bands x 16 channels, LL only): the plain reading test ────────────
+    uv = VLBI.load(VLBI.UVData, pn)
+    @test uv.header.stokes == [:LL]
+    @test map(fw -> fw.sideband, uv.freq_windows) == fill(Int8(1), 8)
+    wt = VLBIFiles.uvtable_wide(uv)
+    @test length(wt) == 1062
+    vis = [wt.visibility[i][1, k] for i in eachindex(wt), k in 1:8*16]
+    @test count(!iszero, vis) / length(vis) > 0.9
+    @test 0 < median(abs.(vis)) < Inf
+    FITS(pn) do f
+        fh = read_header(f["UV_DATA"])
+        @test (fh["MAXIS1"], fh["CRVAL1"], fh["CDELT1"], fh["CRPIX1"]) == (3, 0.0, 1.0, 1.0)  # the trigger
+        fq = f["FREQUENCY"]
+        bandfreq, ch_width = vec(read(fq, "BANDFREQ")), vec(read(fq, "CH_WIDTH"))
+        frq = [fh["REF_FREQ"] + bandfreq[b] + (k - 1) * ch_width[b] for b in 1:8 for k in 1:16]
+        # band frequencies are carried as Float32 (~4 kHz at 43 GHz), hence a tolerance in channels
+        @test maximum(abs, ustrip.(u"Hz", axiskeys(wt.visibility[1], :freq)) .- frq) < 0.01 * ch_width[1]
     end
+
+    # ── WSRT/DZB (EVN, 4.9 GHz, 8 bands x 64 channels, 4 stokes) ─────────────────────────────
+    uv = VLBI.load(VLBI.UVData, pe)
+    # DZB carries the sideband in the sign of CH_WIDTH and writes SIDEBAND = +1 throughout, so it is
+    # the OR-rule of `read_freqs` that resolves the alternating pairs
+    @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
+    wt = VLBIFiles.uvtable_wide(uv)
+    @test length(wt) == 3150
+    nb, nch = length(uv.freq_windows), uv.freq_windows[1].nchan
+    frq = ustrip.(u"Hz", axiskeys(wt.visibility[1], :freq))
+    # the two bands of a pair share their BANDFREQ and run in opposite directions about that LO
+    @test all(b -> frq[(b-1)*nch + 1] == frq[b*nch + 1], 1:2:nb)
+    @test all(b -> issorted(frq[(b-1)*nch+1 : b*nch], rev=(uv.freq_windows[b].sideband < 0)), 1:nb)
+
+    # End-to-end conjugation check, the statistic of the DZB verdict: a station delay is one
+    # physical quantity, so the per-band delay of an LSB band must agree in sign with that of its
+    # USB partner. Computed from what VLBIFiles returns -- its channel frequencies (which descend
+    # within an LSB band) and its `_sideband_imsign` conjugation. Without the conjugation every LSB
+    # delay comes out negated, i.e. the agreement below becomes its own complement (7 %).
+    sb = map(fw -> fw.sideband, uv.freq_windows)
+    tl, tu, cohs = Float64[], Float64[], Float64[]
+    for bl in unique(wt.baseline)
+        bl.antennas[1] == bl.antennas[2] && continue
+        ix = findall(==(bl), wt.baseline)
+        length(ix) < 20 && continue
+        τ, coh = map(1:nb) do b
+            ks = (b - 1) * nch + 1 : b * nch
+            acc, den = zero(ComplexF64), 0.0
+            for i in ix, s in 1:2, k in ks[begin:end-1]   # the two parallel-hand stokes
+                (wt.weight[i][s, k] > 0 && wt.weight[i][s, k + 1] > 0) || continue
+                p = conj(wt.visibility[i][s, k]) * wt.visibility[i][s, k + 1]
+                acc += p; den += abs(p)
+            end
+            (angle(acc) / (2π * (frq[ks[2]] - frq[ks[1]])) * 1e9, abs(acc) / den)
+        end |> x -> (first.(x), last.(x))
+        for b in 1:2:nb
+            lo, hi = sb[b] < 0 ? (b, b + 1) : (b + 1, b)
+            push!(tl, τ[lo]); push!(tu, τ[hi]); push!(cohs, min(coh[lo], coh[hi]))
+        end
+    end
+    # only pairs whose USB delay is coherent and well away from zero, where the sign is meaningful
+    strong = findall(i -> cohs[i] > 0.5 && abs(tu[i]) > 1, eachindex(tu))
+    @test length(strong) ≥ 200
+    @test mean(i -> sign(tl[i]) == sign(tu[i]), strong) > 0.9          # 93.2 % of 251 pairs
+    @test median(abs(tl[i] - tu[i]) for i in strong) < 1.5             # 0.63 ns, against 5.45 ns...
+    @test median(abs(tu[i]) for i in strong) > 2                       # ...for |τ_L + τ_U|, on a 3.1 ns delay
 end
 
 @testitem "blank FLAG placeholder rows (DZB)" tags=[:external_data] setup=[TestData] begin
@@ -2494,24 +2458,16 @@ end
     # TIMERANG is the same bit pattern read as Float32 (1.36e-19), REASON is blank. It is an
     # uninitialised placeholder, not a flag, and it is skipped with a warning.
     p = testdata("jive/ep075f_WSRT.IDI1")
-    if !isfile(p)
-        @info "Skipping DZB blank FLAG test, file not found: $p"
-    else
-        uv = VLBI.load(VLBI.UVData, p)
-        fl = @test_warn "blank" flags(uv)
-        @test isempty(fl)
-        @test propertynames(fl) == (:antenna_no, :source_rawid, :timerange, :reason)
-    end
+    uv = VLBI.load(VLBI.UVData, p)
+    fl = @test_warn "blank" flags(uv)
+    @test isempty(fl)
+    @test propertynames(fl) == (:antenna_no, :source_rawid, :timerange, :reason)
 
     # a real flag table of the same era is untouched, and reads without any warning at all
     pb = testdata("astrogeo/2008_05_04_bw089_03.fits")
-    if !isfile(pb)
-        @info "Skipping bw089 flags test, file not found: $pb"
-    else
-        fl = @test_logs flags(VLBI.load(VLBI.UVData, pb))
-        @test length(fl) == 29
-        @test sort(unique(fl.reason)) == ["Antenna off source", "Source change in progress", "Subreflector error"]
-    end
+    fl = @test_logs flags(VLBI.load(VLBI.UVData, pb))
+    @test length(fl) == 29
+    @test sort(unique(fl.reason)) == ["Antenna off source", "Source change in progress", "Subreflector error"]
 
     # ...as is the committed file whose per-band rows go through the widening path
     @test length(@test_warn "widened" flags(VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits")))) == 1058
@@ -2542,15 +2498,11 @@ end
     # ...and the file the fallback exists for: DZB writes no RDATE in any table header, so its FLAG
     # and SYSTEM_TEMPERATURE tables are datable only through ARRAY_GEOMETRY.
     p = testdata("jive/ep075f_WSRT.IDI1")
-    if !isfile(p)
-        @info "Skipping DZB RDATE fallback test, file not found: $p"
-    else
-        uvd = VLBI.load(VLBI.UVData, p)
-        FITS(p) do f
-            @test !haskey(read_header(f["FLAG"]), "RDATE")
-            @test read_header(f["ARRAY_GEOMETRY"])["RDATE"] == "2013-05-26"
-            @test VLBIFiles._reference_date(uvd, read_header(f["FLAG"])) == Date(2013, 5, 26)
-        end
+    uvd = VLBI.load(VLBI.UVData, p)
+    FITS(p) do f
+        @test !haskey(read_header(f["FLAG"]), "RDATE")
+        @test read_header(f["ARRAY_GEOMETRY"])["RDATE"] == "2013-05-26"
+        @test VLBIFiles._reference_date(uvd, read_header(f["FLAG"])) == Date(2013, 5, 26)
     end
 end
 
@@ -2560,12 +2512,8 @@ end
     # e-MERLIN FITS-IDI holds TWO UV_DATA HDUs of 63 rows each, i.e. half the visibilities would go
     # missing silently. Every named-table lookup refuses such a file instead.
     p = testdata("misc/emerlin_multiuv.IDI1")
-    if !isfile(p)
-        @info "Skipping duplicated table name test, file not found: $p"
-    else
-        @test_throws "UV_DATA" VLBI.load(VLBI.UVData, p)
-        @test_throws "2 HDUs" VLBI.load(VLBI.UVData, p)
-    end
+    @test_throws "UV_DATA" VLBI.load(VLBI.UVData, p)
+    @test_throws "2 HDUs" VLBI.load(VLBI.UVData, p)
 
     # ...and a file with one HDU per table name reads exactly as before
     uv = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
