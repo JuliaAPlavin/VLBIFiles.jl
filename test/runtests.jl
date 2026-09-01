@@ -1,10 +1,11 @@
 using TestItems
 using TestItemRunner
 
-# Testitems tagged `:external_data` read a data file, so they need the test-data clone below;
-# those also tagged `:local_bigdata` need a file too large to publish at all and skip themselves
-# unless it happens to be on this machine. Set VLBIFILES_NO_DATA to run the rest alone — the pure
-# unit testitems, which touch no file, no clone and no network.
+# Testitems tagged `:external_data` read a data file, so they need the test-data clone below. A
+# single one, "FITS IDI large", also carries `:local_bigdata`: it reads a file too large to publish
+# at all, and skips itself unless that file happens to be on this machine. Set
+# VLBIFILES_NO_DATA to run the rest alone — the pure unit testitems, which touch no file, no clone
+# and no network.
 @run_package_tests filter=ti -> !haskey(ENV, "VLBIFILES_NO_DATA") || :external_data ∉ ti.tags
 
 
@@ -654,6 +655,41 @@ end
 
         @test uvf.header.date_obs == Date(2018, 8, 10)
     end
+end
+
+@testitem "FITS IDI single-Stokes 16 bands (leotest)" tags=[:external_data] setup=[TestData] begin
+    using AxisKeys
+    using VLBIFiles: FITSIO
+    using Dates
+
+    # What "FITS IDI large" pins on a file too big to publish, pinned here on one that is published:
+    # a single Stokes and 16 bands, so a length-1 STOKES axis and the multi-band FLUX/WEIGHT shapes.
+    p = testdata("astrogeo/leotest+1.5us.fits")
+
+    uvf = VLBI.load(VLBI.UVData, p)
+    @test VLBI.load(p) isa VLBI.UVData
+
+    @test length(uvf.freq_windows) == 16
+
+    raw = VLBIFiles.lazycolumntable(FITSIO.FITS(uvf.path)["UV_DATA"])
+    @test length(raw.SOURCE) == 243
+    @test raw.SOURCE[100] == 1
+    @test raw.SOURCE isa VLBIFiles.MmapColumn
+    @test named_axiskeys(raw.FLUX[100]) == (COMPLEX = [:re, :im], STOKES = [:RR], FREQ = 2.22599e9:250000.0:2.23374e9, BAND = 1.0:1.0:16.0, RA = StepRangeLen(0.0, 0.0, 1), DEC = StepRangeLen(0.0, 0.0, 1))
+    @test named_axiskeys(raw.WEIGHT[100]) == (STOKES = [:RR], BAND = 1.0:1.0:16.0)
+
+    fits = FITSIO.FITS(uvf)
+    hdu = fits["UV_DATA"]
+    @test VLBIFiles.axis_types(FITSIO.read_header(hdu)) == ["COMPLEX", "STOKES", "FREQ", "BAND", "RA", "DEC"]
+    @test VLBIFiles.axis_dict(FITSIO.read_header(hdu), "COMPLEX") == Dict(
+        "CDELT" => 1.0,
+        "MAXIS" => 2,
+        "CTYPE" => "COMPLEX",
+        "CRVAL" => 1.0,
+        "CRPIX" => 1.0)
+    @test VLBIFiles.axis_vals(FITSIO.read_header(hdu), "STOKES") == -1.0:-1.0:-1.0
+
+    @test uvf.header.date_obs == Date(2011, 5, 10)
 end
 
 @testitem "fitsidi Obit MeerKAT (non-standard axes/antennas)" tags=[:external_data] setup=[TestData] begin
