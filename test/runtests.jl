@@ -861,7 +861,7 @@ end
     # where the same `sideband == -1` means a baseband spectrum (see `_sideband_imsign`)
     @test uv.freq_windows[1].sideband == -1
     @test issorted(axiskeys(wt.visibility[1], :freq); rev=true)
-    @test AxisKeys.keyless_unname(wt.visibility[1]).imsign === nothing
+    @test all(==(1), AxisKeys.keyless_unname(wt.visibility[1]).imsign)   # every channel verbatim
 
     tbl = uvtable(uv)
     @test length(tbl) > 0
@@ -1289,13 +1289,12 @@ end
     end
     nc, ns, nch = 2, 4, 3
     blk = Float32.(1:nc*ns*nch)
-    c = VLBIFiles.FitsVMatrix(blk, nc, ns, nch)
+    c = VLBIFiles.FitsVMatrix(blk, nc, ns, nch, ones(Int8, nch))  # all +1: no channel conjugated
     @test size(c) == (ns, nch)
     @test c[1,1] == Complex{Float32}(1, 2)                       # re=blk[1], im=blk[2]
     @test c[2,1] == Complex{Float32}(3, 4)                       # next stokes, same channel
     @test c[1,2] == Complex{Float32}(nc*ns+1, nc*ns+2)           # next channel
     @test allocs(c, 2, 3, 100) == 0
-    @test c.imsign === nothing                                   # no sideband conjugation by default
 
     # per-channel imaginary sign: -1 conjugates that channel, +1 leaves it alone, and the element type
     # is unchanged (Int8 × Float32 = Float32)

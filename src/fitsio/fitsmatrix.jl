@@ -6,30 +6,30 @@ using NamedDims: NamedDimsArray
 # zero-copy ReshapedArray; NamedDimsArray adds only compile-time dim names (no runtime cost, verified
 # 0-alloc and identical speed to positional indexing); both throw if the length isn't n_complex·n_stokes·n_chan.
 #
-# `imsign` is the per-channel sign of the imaginary part: `nothing` (the file's values verbatim) or a
-# vector of ±1, `-1` meaning "conjugate this channel". It is how the lower-sideband convention is
-# resolved at read time — see `_sideband_imsign` in uvdata.jl. `nothing` is a distinct type, so an
-# all-upper-sideband file compiles to exactly the code it did before this field existed.
+# `imsign` is the per-channel sign of the imaginary part, one entry per channel: `-1` conjugates that
+# channel, `+1` takes it verbatim. It is how the lower-sideband convention is resolved at read time —
+# see `_sideband_imsign` in uvdata.jl. A file needing no conjugation at all (every FITS-IDI band upper
+# sideband, or any UVFITS file) carries all-`+1` rather than a distinct type: specializing on that case
+# measured as a wash on a direct sweep and a loss through `coherencymatrices`, so it bought only a
+# second code path.
 const _BLOCK_AXES = (:COMPLEX, :stokes, :channel)
-struct FitsVMatrix{T,P,S} <: AbstractMatrix{Complex{T}}
+struct FitsVMatrix{T,P} <: AbstractMatrix{Complex{T}}
     block::P
-    imsign::S
+    imsign::Vector{Int8}
 end
-FitsVMatrix(flat::AbstractArray, n_complex, n_stokes, n_chan, imsign=nothing) =
+FitsVMatrix(flat::AbstractArray, n_complex, n_stokes, n_chan, imsign) =
     FitsVMatrix(NamedDimsArray(reshape(flat, n_complex, n_stokes, n_chan), _BLOCK_AXES), imsign)
-FitsVMatrix(block::AbstractArray{T,3}, imsign=nothing) where T = FitsVMatrix{T,typeof(block),typeof(imsign)}(block, _checked_imsign(block, imsign))
 # `getindex` is `@propagate_inbounds` and consumers iterate under `@inbounds` (Fringy gridding), so a
 # too-short imsign reads out of bounds instead of throwing: its length is checked here, once per row.
-_checked_imsign(block, ::Nothing) = nothing
-_checked_imsign(block, imsign) = length(imsign) == size(block, :channel) ? imsign :
-    error("imsign has $(length(imsign)) entries, expected one per channel ($(size(block, :channel)))")
+function FitsVMatrix(block::AbstractArray{T,3}, imsign::Vector{Int8}) where T
+    length(imsign) == size(block, :channel) ||
+        error("imsign has $(length(imsign)) entries, expected one per channel ($(size(block, :channel)))")
+    FitsVMatrix{T,typeof(block)}(block, imsign)
+end
 Base.size(v::FitsVMatrix) = (size(v.block, :stokes), size(v.block, :channel))
 Base.@propagate_inbounds Base.getindex(v::FitsVMatrix, s::Int, k::Int) =
-    complex(v.block[COMPLEX=1, stokes=s, channel=k], _im(v, s, k))
-Base.@propagate_inbounds _im(v::FitsVMatrix{T,P,Nothing}, s::Int, k::Int) where {T,P} =
-    v.block[COMPLEX=2, stokes=s, channel=k]
-Base.@propagate_inbounds _im(v::FitsVMatrix, s::Int, k::Int) =
-    v.imsign[k] * v.block[COMPLEX=2, stokes=s, channel=k]
+    complex(v.block[COMPLEX=1, stokes=s, channel=k],
+            v.imsign[k] * v.block[COMPLEX=2, stokes=s, channel=k])
 
 # Embedded weight (COMPLEX axis size 3, used by UVFITS and FITS-IDI alike): the 3rd COMPLEX entry of
 # the named (COMPLEX, stokes, channel) block — one weight per (stokes, channel). Same _BLOCK_AXES as

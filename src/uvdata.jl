@@ -409,14 +409,15 @@ _assert_idi_axis_order(axtypes, path) =
 # named (COMPLEX,stokes,channel) view (re/im combined on access). The stokes axis carries over from `nd`
 # (same values); only `freq` is supplied fresh — the authoritative per-channel axis from freq_windows.
 # `imsign` resolves the sideband convention of the values, alongside that of the axis (`_sideband_imsign`).
-_viscell(nd, nc, ns, nt, frq, imsign=nothing) =
+_viscell(nd, nc, ns, nt, frq, imsign) =
     KeyedArray(FitsVMatrix(keyless_unname(nd), nc, ns, nt, imsign); stokes=axiskeys(nd, :STOKES), freq=frq)
 
 """
-    _sideband_imsign(freq_windows) -> nothing, or a per-channel vector of ±1
+    _sideband_imsign(freq_windows) -> a per-channel vector of ±1
 
-The per-channel conjugation the FITS-IDI lower-sideband convention needs, `nothing` when the file has
-none (all-upper-sideband files then read byte for byte as they did before this existed).
+The per-channel conjugation the FITS-IDI lower-sideband convention needs: `-1` on the channels of a
+lower-sideband band, `+1` on every other channel. An all-upper-sideband file therefore gets all-`+1`
+and its values pass through unchanged.
 
 A correlator writes an LSB band as its BASEBAND cross-spectrum, whose channel axis runs DOWN in sky
 frequency. Two things follow, and a reader owes the data **both**: the channel axis maps to descending
@@ -439,10 +440,8 @@ Unlike PHASE-CAL, this needs no per-writer classification (`_tone_sideband_ops`)
 labels a band `SIDEBAND = -1` stores its visibilities in the baseband sense — the DiFX 2.1 fixes were
 to difx2fits' PC table alone, and DiFX ≥ 2.2 stops emitting `SIDEBAND = -1` altogether.
 """
-function _sideband_imsign(freq_windows)
-    any(fw -> fw.sideband < 0, freq_windows) || return nothing
+_sideband_imsign(freq_windows) =
     flatmap(fw -> fill(fw.sideband < 0 ? Int8(-1) : Int8(1), fw.nchan), freq_windows)
-end
 
 function _widetable_fitsidi(uv, fits)
     length(unique(fw.freqid for fw in uv.freq_windows)) == 1 || error("multi-FREQID files not supported")
@@ -460,7 +459,7 @@ function _widetable_fitsidi(uv, fits)
     uvw       = _decode_uvw(meta)
     source_id = Int.(meta.SOURCE)
     frq = frequencies(uv.freq_windows)                      # authoritative per-channel freq; stokes reused from each cell
-    imsign = _sideband_imsign(uv.freq_windows)              # LSB bands: baseband spectrum → conjugate (nothing if all USB)
+    imsign = _sideband_imsign(uv.freq_windows)              # LSB bands: baseband spectrum → conjugate (all +1 if all USB)
     # L1: each cell is a `mapview` transform of the L0 N-D array — no `parent`, the lazy column is `mapview` itself
     visibility = mapview(nd -> _viscell(nd, n_complex, n_stokes, n_total, frq, imsign), cols.FLUX)
     weight = if haskey(cols, :WEIGHT)                        # separate WEIGHT N-D (per stokes, band)
@@ -493,8 +492,10 @@ function _widetable_uvfits(uv, fits)
     # (`sideband` comes from an AIPS FQ SIDEBAND column, or from `sign(CDELT)` when there is no FQ table
     # at all), not the correlator's baseband axis. Files that genuinely run down in frequency exist and
     # carry sky-convention values — e.g. `test/data/0332-391.uvfits` (ATCA, CDELT < 0). The baseband
-    # convention `_sideband_imsign` resolves is a FITS-IDI correlator-output one.
-    visibility = mapview(nd -> _viscell(nd, n_complex, n_stokes, n_total, frq), cols.DATA)
+    # convention `_sideband_imsign` resolves is a FITS-IDI correlator-output one. Hence the all-`+1`
+    # sign vector: every channel verbatim, whichever way its frequency axis runs.
+    imsign = ones(Int8, n_total)
+    visibility = mapview(nd -> _viscell(nd, n_complex, n_stokes, n_total, frq, imsign), cols.DATA)
     weight     = mapview(nd -> KeyedArray(FitsWMatrixEmb(keyless_unname(nd), n_complex, n_stokes, n_total); stokes=axiskeys(nd, :STOKES), freq=frq), cols.DATA)
     wt = StructArray((; baseline, datetime, uvw, source_id, visibility, weight))
     _finalize(wt, meta, uv)
