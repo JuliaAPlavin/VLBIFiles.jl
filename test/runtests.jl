@@ -1872,6 +1872,10 @@ end
     @test v("unknown") === nothing
     @test v("DIFX-2.5.2-rc1") === nothing
     @test v(nothing) === nothing             # no CORRVERS card at all (hardware correlators)
+    # a branch names no release either, but is recognized as the writer it is
+    ra = VLBIFiles._is_difx_ra
+    @test v("DiFX-ra") === nothing && ra("DiFX-ra") && ra("DIFX-RA") && ra(" difx_ra ")
+    @test !ra(nothing) && !ra("DIFX-trunk") && !ra("DIFX-2.0.1") && !ra("DiFX-radio")
     # the gate itself: the DiFX 2.1 release fixed both PHASE-CAL bugs
     @test v("DIFX-2.0.1") < v"2.1" && v("DiFX-1.5.4") < v"2.1"
     @test v("DIFX-2.1") ≥ v"2.1" && v("DIFX-2.8.1") ≥ v"2.1"
@@ -1904,6 +1908,11 @@ end
     @test ops([false, true], asc, "DIFX-2.1") == [:none, :none]       # fixed: the table is clean
     @test ops([false, true], asc, "DIFX-2.1.1") == [:none, :none]
     @test ops([false, true], asc, "DIFX-2.8.1") == [:none, :none]
+
+    # the RadioAstron branch names no release but is a known writer, of the pre-2.1 class
+    @test ops([false, true], asc, "DiFX-ra") == [:none, :values]
+    @test ops([false, true], asc, "DIFX-RA") == [:none, :values]
+    @test ops([false, true], desc, "DiFX-ra") == [:none, :both]   # its ordering still decides first
 
     # ...and an ascending band whose writer is unknown is a hard error, not a coin flip
     @test_throws "does not identify its correlator version" ops([false, true], asc, nothing)
@@ -2116,6 +2125,57 @@ end
         @test allequal(sign.(delays))
         @test all(d -> 35 < abs(d) < 85, delays)
         @test 50 < abs(median(delays)) < 60
+    end
+end
+
+@testitem "PHASE-CAL DiFX-ra writer (raes03v)" begin
+    using Unitful, Statistics, StaticArrays
+    using VLBIFiles.FITSIO: FITS
+
+    # `CORRVERS = DiFX-ra` is the RadioAstron branch of DiFX: it names no release, so the version gate
+    # used to refuse its lower-sideband PHASE-CAL bands outright. The branch forked before the DiFX 2.1
+    # fixes of 2012-05 and did not carry them, which this file (correlated 2012-12) shows directly —
+    # see `_tone_sideband_ops` for the statistics. It is therefore the DiFX ≤ 2.0.1 class, `:values`.
+    p = get(ENV, "VLBIFILES_TEST_RAES03V",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/astrogeo/2012_04_17_raes03v_C_01.excerpt.fits")
+    if !isfile(p)
+        @info "Skipping DiFX-ra PHASE-CAL test, file not found: $p"
+    else
+        uv = VLBI.load(VLBI.UVData, p)
+        @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1]
+        @test VLBIFiles._corrvers(uv) == "DiFX-ra"
+        @test VLBIFiles._difx_version("DiFX-ra") === nothing      # it names no release, and never will
+        pc = phase_cal(uv)
+        @test length(pc) == 371
+        @test eltype(pc.pcal_1) == SMatrix{2,2,ComplexF32,4}
+        @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 2), pc.freq_1, "DiFX-ra", "PC_FREQ_1") ==
+              [:values, :none]
+        @test all(m -> issorted(m[:, 1]) && issorted(m[:, 2]), pc.freq_1)   # ascending in every band
+        @test pc.freq_1 == pc.freq_2
+        FITS(p) do f
+            hdu = f["PHASE-CAL"]
+            fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
+            @test all((1, 2, 200, length(pc))) do k
+                raw = complex.(reshape(re[:, k], 2, 2), reshape(im[:, k], 2, 2))
+                ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 2) &&   # PC_FREQ verbatim
+                    pc.pcal_1[k][:, 2] == raw[:, 2] &&                       # the USB band verbatim
+                    pc.pcal_1[k][:, 1] == conj.(raw[[2, 1], 1])              # LSB conj + reversed
+            end
+        end
+
+        # the acceptance statistic: a station's instrumental phase wander is common to its whole comb,
+        # so the band-centre tone phases of one station must correlate POSITIVELY across the sidebands.
+        # As stored they correlate −0.941; only conjugating the LSB band (which `:values` does) turns
+        # that around, and the tone-order half of the transform is what keeps the tone-pair delay put.
+        wrapπ(x) = rem(x, 2π, RoundNearest)
+        midphase(z1, z2) = wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)
+        cors = map(Iterators.product(unique(pc.antenna_no), (pc.pcal_1, pc.pcal_2))) do (a, vals)
+            ks = findall(==(a), pc.antenna_no)
+            φ = [midphase(vals[k][1, b], vals[k][2, b]) for k in ks, b in 1:2]
+            δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:2])
+            cor(δ[:, 1], δ[:, 2])
+        end
+        @test length(cors) == 8 && all(>(0), cors) && median(cors) > 0.9
     end
 end
 

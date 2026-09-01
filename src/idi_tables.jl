@@ -354,6 +354,15 @@ Three writer classes emit a lower-sideband PHASE-CAL band, and they disagree on 
   correct pairing, sky-frequency phase sense — so `:none`. From DiFX 2.2 on the question stops
   arising at all: it relabels every band upper-sideband and never writes `SIDEBAND = -1`.
 
+`CORRVERS = DiFX-ra`, the RadioAstron branch of DiFX (`_is_difx_ra`), names no release but is a known
+writer, and it belongs to the DiFX ≤ 2.0.1 class. Measured on `raes03v_C_01` (RadioAstron 4.8 GHz,
+2 bands LSB/USB, 4 antennas × 2 receptors, 742 pooled PHASE-CAL rows, written 2012-12): of the four
+candidate transforms only "conjugate + reverse the tone axis" satisfies both statistics — the
+tone-pair delay agrees in sign between the LSB and USB band in 86.6 % of rows (13.4 % under a bare
+conjugation), and the band-centre phases of a station correlate **+0.941** across the sidebands
+(−0.941 as stored). The branch forked before the DiFX 2.1 fixes of 2012-05 and evidently did not
+carry them, late as this file is.
+
 An ascending band therefore separates the last two classes by the writer version alone, and a file
 that does not identify it — no `CORRVERS` HISTORY card, or a string like `DIFX-trunk` that names no
 release — is a hard error: the two candidate transforms differ by a conjugation, so guessing would
@@ -394,6 +403,8 @@ function _tone_sideband_ops(lsb, freqs, corrvers, what)
                   "file uses cannot be resolved")
         op = if order === :descending
             :both                            # classic convention, per AIPS PCCOR
+        elseif version === nothing && _is_difx_ra(corrvers)
+            :values                          # the RadioAstron fork: pre-2.1 difx2fits, see above
         elseif version === nothing
             says = corrvers === nothing ? "no CORRVERS HISTORY card in the primary header" :
                                           "CORRVERS = $corrvers names no release"
@@ -456,13 +467,26 @@ end
 Parses what `_corrvers` found: the `DIFX-`/`DiFX-` prefix is optional and case-insensitive, the rest
 must be a plain `x.y` or `x.y.z`. Development strings (`DIFX-trunk`, `DIFX-DEVEL`, `unknown`) name no
 release and give `nothing` — which is a hard error where the version matters (`_tone_sideband_ops`),
-deliberately, since a trunk build sits on either side of the DiFX 2.1 fixes.
+deliberately, since a trunk build sits on either side of the DiFX 2.1 fixes. `DiFX-ra` names no
+release either, and never will: it is a branch, identified as such by `_is_difx_ra`.
 """
 _difx_version(::Nothing) = nothing
 function _difx_version(corrvers::AbstractString)
     m = match(r"^(?:difx[-_ ]?)?v?(\d+\.\d+(?:\.\d+)?)$"i, strip(corrvers))
     m === nothing ? nothing : VersionNumber(m[1])
 end
+
+"""
+    _is_difx_ra(corrvers) -> Bool
+
+Whether `_corrvers` found the RadioAstron branch of DiFX, which writes `CORRVERS = DiFX-ra` (that
+spelling on every astrogeo RadioAstron file; matched case-insensitively, like `_difx_version` matches
+the release prefix). It names no release, so `_difx_version` gives `nothing` for it — but it is a
+known writer all the same, and `_tone_sideband_ops` classifies its lower-sideband PHASE-CAL bands
+with the DiFX ≤ 2.0.1 ones (the evidence is there).
+"""
+_is_difx_ra(::Nothing) = false
+_is_difx_ra(corrvers::AbstractString) = occursin(r"^difx[-_ ]?ra$"i, strip(corrvers))
 
 """
     _tones_to_sky(pcal, ops) -> pcal in the sky-frequency convention
