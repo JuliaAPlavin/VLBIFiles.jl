@@ -4,6 +4,14 @@
 # file's conventions resolved at read time (day-fraction epochs, band-major polynomial layouts,
 # writer artefacts), so consumers never handle raw FITS quirks. Sentinel *values* are deliberately
 # left alone: which readings to trust is the consumer's decision, documented per table below.
+#
+# KNOWN LIMITATION, shared by every reader here: a file with several `FREQUENCY` rows (several
+# FREQIDs, i.e. several frequency setups in one file) is not supported. Each reader drops the FREQID
+# column and would silently mix the setups' rows, so `_idi_table` refuses a table whose rows span
+# several of them, `band_frequencies` refuses a multi-row FREQUENCY table, and `phase_cal` hits the
+# band-count guard of `_lsb_bands` — `freq_windows` then holds every band of every FREQID while the
+# table declares one FREQID's worth. Reading such a file means one frequency setup at a time, which
+# these readers do not express yet.
 
 # These tables count time in days from RDATE midnight, running *continuously* past it (up to
 # 1.265 d for a 24 h session). UV_DATA instead resets its TIME at every midnight and must be joined
@@ -281,6 +289,10 @@ so each band of each polarization is classified from its `PC_FREQ` ordering and 
 version — see `_tone_sideband_ops`, which also lists the cases that are a hard error rather than a
 guess. All-upper-sideband files are untouched and skip the classification entirely.
 
+Like every reader here, this one does not support a file with several `FREQUENCY` rows (several
+FREQIDs): such a file has more frequency windows than the table's `NO_BAND`, and the band-count
+guard of `_lsb_bands` refuses it by that count.
+
 `STATE_1/2` (all NaN in difx2fits output) and `PC_RATE_1/2` are not exposed.
 """
 function phase_cal(uv::UVData)
@@ -319,10 +331,14 @@ end
 function _lsb_bands(uv::UVData, nband::Integer)
     fws = uv.freq_windows
     # checked for every file, not just the lower-sideband ones: the two band counts disagreeing means
-    # the table and the data matrix describe different band sets, which no per-band read survives
+    # the table and the data matrix describe different band sets, which no per-band read survives. A
+    # multi-FREQID file lands here as a matter of course — `freq_windows` holds every band of every
+    # FREQID, the table declares one FREQID's worth — and those files are a known unsupported case.
     length(fws) == nband ||
         error("the file has $(length(fws)) frequency windows but the table declares NO_BAND=$nband: " *
-              "the per-band sideband cannot be resolved")
+              "the per-band sideband cannot be resolved. A file with several FREQUENCY rows (several " *
+              "FREQIDs) reads this way, and multi-FREQID files are a known unsupported case of the " *
+              "auxiliary-table readers")
     any(fw -> fw.sideband < 0, fws) || return nothing
     Bool[fw.sideband < 0 for fw in fws]
 end
