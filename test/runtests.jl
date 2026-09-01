@@ -2324,6 +2324,40 @@ end
     end
 end
 
+@testitem "blank FLAG placeholder rows (DZB)" begin
+    # The DZB FLAG table of every JIVE file holds exactly one row, and that row is the file's blank
+    # fill showing through: every integer field is 0x20202020 = 538976288 (four ASCII blanks),
+    # TIMERANG is the same bit pattern read as Float32 (1.36e-19), REASON is blank. It is an
+    # uninitialised placeholder, not a flag, and it is skipped with a warning.
+    root = get(ENV, "VLBIFILES_TEST_JIVE",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/jive")
+    p = joinpath(root, "ep075f_WSRT.IDI1")
+    if !isfile(p)
+        @info "Skipping DZB blank FLAG test, file not found: $p"
+    else
+        uv = VLBI.load(VLBI.UVData, p)
+        fl = @test_warn "blank" flags(uv)
+        @test isempty(fl)
+        @test propertynames(fl) == (:antenna_no, :source_rawid, :timerange, :reason)
+    end
+
+    # a real flag table of the same era is untouched, and reads without any warning at all
+    pb = get(ENV, "VLBIFILES_TEST_BW089",
+        "/n/holylfs05/LABS/bhi/Lab/doeleman_lab/aplavin/vlbiastrometry/vlbifiles-testdata/repo-staging/astrogeo/2008_05_04_bw089_03.fits")
+    if !isfile(pb)
+        @info "Skipping bw089 flags test, file not found: $pb"
+    else
+        fl = @test_logs flags(VLBI.load(VLBI.UVData, pb))
+        @test length(fl) == 29
+        @test sort(unique(fl.reason)) == ["Antenna off source", "Source change in progress", "Subreflector error"]
+    end
+
+    # ...as is the committed file whose per-band rows go through the widening path
+    cd(dirname(@__FILE__))
+    isfile("./data/BL146_1.fits") || download("https://fits.gsfc.nasa.gov/registry/fitsidi/BL146_1.fits", "./data/BL146_1.fits")
+    @test length(@test_warn "widened" flags(VLBI.load(VLBI.UVData, "./data/BL146_1.fits"))) == 1058
+end
+
 @testitem "RDATE fallback to ARRAY_GEOMETRY" begin
     using Dates
     using VLBIFiles.FITSIO: FITS, FITSHeader, read_header, get_comment

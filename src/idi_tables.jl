@@ -60,6 +60,28 @@ _check_length(col, n, what) = isempty(col) || length(first(col)) == n ||
     error("$what has $(length(first(col))) values per row, expected $n")
 
 """
+    _blank_filled(x) -> Bool
+
+Whether a decoded table value is the file's **blank fill**: bytes of 0x20 (ASCII space) all the way
+through, which is what a writer leaves where it never wrote a value at all.
+
+The pattern is unmistakable once the column type is applied to it: 0x20202020 reads as 538976288 in
+a `J` column and as 1.3563156e-19 in an `E` one, neither of which any real quantity takes, and a
+character column reads as blanks. WSRT/DZB writes exactly one FLAG row per file and that row is
+blank-filled in every field — `ANTS = [538976288, 538976288]`, `TIMERANG = [1.36e-19, 1.36e-19]`,
+`REASON` blank — i.e. an uninitialised placeholder standing where a table with no flags in it would
+otherwise have no rows.
+
+The test is on the decoded values rather than on the raw bytes so that it costs nothing at read time
+and needs no re-reading of the file, and it is applied to a WHOLE row: a single blank field could be
+an unfilled column of an otherwise real row, while every field at once is a row that was never
+written.
+"""
+_blank_filled(x::AbstractString) = all(==(' '), x)
+_blank_filled(x::AbstractArray) = all(_blank_filled, x)
+_blank_filled(x::Real) = all(==(0x20), reinterpret(NTuple{sizeof(x),UInt8}, x))
+
+"""
     _npol(tbl, hdr, what, cols_2) -> 1 or 2
 
 How many polarizations the numbered columns of an auxiliary table carry, from its `NO_POL` keyword.
@@ -614,11 +636,19 @@ Per-*channel* flags (`CHANS ≠ (0, 0)`) stay a hard error: those are RFI/band-e
 whole point is that the rest of the band is good, and widening them would throw away good data
 wholesale rather than nudge the flagged fraction. Such a file needs per-channel flag application.
 
+Rows that are entirely **blank fill** are dropped before any of that, with a warning naming their
+count: they are uninitialised placeholders rather than flags (see `_blank_filled`).
+
 `TIMERANG` is stored as Float32 days, so the bounds carry a few ms of quantization — far below the
 integration times they are matched against.
 """
 function flags(uv::UVData)
     tbl, hdr = _idi_table(uv, "FLAG")
+    isblank = map(r -> all(_blank_filled, r), tbl)
+    any(isblank) &&
+        @warn("FLAG rows that are entirely blank fill were skipped: an uninitialised placeholder row " *
+              "states no flag", nblank=count(isblank), ntotal=length(tbl), path=uv.path)
+    tbl = tbl[.!isblank]
     nwidened, widened_seconds = 0, 0.0
     for (i, r) in enumerate(tbl)
         r.ANTS[1] > 0 && r.ANTS[2] == 0 ||
