@@ -176,6 +176,10 @@ writes NaN into the last one. That NaN is an artefact rather than a measurement,
 here (`missing`) — the tone values of such rows are perfectly good and are kept. Its sign is such
 that it *adds* to the tone delay (`τ_corrected = τ_pcal + cable_cal`).
 
+**Lower-sideband bands are put into the sky-frequency convention** (`_tones_to_sky`), so that every
+band of the returned table means the same thing: `pcal[t, b]` is the sky-frequency phasor of the tone
+at `freq[t, b]`, and `freq[:, b]` ascends. All-upper-sideband files are untouched.
+
 `STATE_1/2` (all NaN in difx2fits output) and `PC_RATE_1/2` are not exposed.
 """
 function phase_cal(uv::UVData)
@@ -185,7 +189,8 @@ function phase_cal(uv::UVData)
     # the tone arrays are NO_TONES*NO_BAND values laid out band-major, i.e. a column-major
     # (tone, band) matrix
     tones(::Type{T}, col) where {T} = _smatrices(T, col, ntone, nband)
-    tonevals(re, ims) = tones(ComplexF32, map((r, i) -> complex.(r, i), re, ims))
+    lsb = _lsb_bands(uv, nband)
+    tonevals(re, ims) = map(m -> _tones_to_sky(m, lsb), tones(ComplexF32, map((r, i) -> complex.(r, i), re, ims)))
     StructArray((;
         time = _idi_datetimes(_reference_date(hdr), tbl.TIME),
         interval = _idi_seconds(tbl.TIME_INTERVAL),
@@ -198,6 +203,49 @@ function phase_cal(uv::UVData)
         cable_cal = map(c -> isnan(c) ? missing : c * u"s", tbl.CABLE_CAL),
     ))
 end
+
+# Which bands of an auxiliary table are lower-sideband, or `nothing` when none of them is (the
+# all-USB no-op: every value is then returned exactly as it is on disk).
+function _lsb_bands(uv::UVData, nband::Integer)
+    fws = uv.freq_windows
+    any(fw -> fw.sideband < 0, fws) || return nothing
+    length(fws) == nband ||
+        error("the file has $(length(fws)) frequency windows but the table declares NO_BAND=$nband: " *
+              "the per-band sideband of a lower-sideband file cannot be resolved")
+    Bool[fw.sideband < 0 for fw in fws]
+end
+
+"""
+    _tones_to_sky(pcal, lsb) -> pcal in the sky-frequency convention
+
+Put the `[tone, band]` PHASE-CAL phasors of the lower-sideband bands (`lsb[b]`) into the same
+convention as the upper-sideband ones: **conjugate them and reverse the tone axis**. `lsb === nothing`
+(an all-upper-sideband file) returns the matrix unchanged.
+
+The tones of an LSB band are detected in the BASEBAND, whose frequency axis runs DOWN in sky
+frequency: the values arrive conjugated, and in the reverse of the ascending-sky order that
+`PC_FREQ` is written in. Both halves are visible in the data, and only both together explain it —
+measured on BL178AC (VLBA 15 GHz, 8 IFs alternating LSB/USB, 10 stations × 2 receptors):
+
+- the tone-pair GROUP DELAY `wrap(φ₂−φ₁)/(2π·Δf)` comes out with the same sign and magnitude on the
+  LSB and USB IFs of every station (e.g. FD RCP: −28.8, −37.2, −29.4, −23.8, −24.7, −27.4, −31.1,
+  −30.0 ns across IFs 1–8) — a conjugation alone would mirror the LSB half about zero, so the tone
+  ORDER must be reversed as well, which cancels in this statistic;
+- the tone PHASE does not cancel it. A station's instrumental phase wander is common to its whole
+  comb (one signal path, one LO; the 8 IFs span 0.4 % in frequency), so the per-IF phase variations
+  about their own session references must correlate positively across every pair of IFs. Measured:
+  same-sideband pairs +0.974 (median, 231/240 positive), LSB–USB pairs of the same BBC **−0.969**
+  (median, 77/80 negative). Conjugating the LSB tones turns the latter into +0.969.
+
+The reversal leaves the tone-pair delay (and hence a consumer's `τ`) exactly as it was, and negates
+the band-centre phase; `freq` needs no change, being written in ascending sky order already.
+"""
+_tones_to_sky(m::SMatrix, ::Nothing) = m
+_tones_to_sky(m::SMatrix{NT,NB}, lsb::AbstractVector{Bool}) where {NT,NB} =
+    SMatrix{NT,NB}(ntuple(Val(NT*NB)) do i
+        t, b = mod1(i, NT), cld(i, NT)
+        lsb[b] ? conj(m[NT + 1 - t, b]) : m[t, b]
+    end)
 
 """
     system_temperature(uv::UVData) -> StructArray

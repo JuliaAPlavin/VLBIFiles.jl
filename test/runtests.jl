@@ -1720,6 +1720,25 @@ end
     @test all(≈(30e-9; rtol=1e-5), if_delays(visu, axiskeys(visu, :freq), nchan, 2))
 end
 
+@testitem "PHASE-CAL lower-sideband tone convention (unit)" begin
+    using StaticArrays
+
+    # [tone, band] phasors of a 2-band file, band 2 lower-sideband: the LSB column is conjugated AND
+    # reversed in tone order (the tones arrive in ascending BASEBAND = descending sky order, while
+    # PC_FREQ is written in ascending sky order). The tone-pair delay is therefore untouched and the
+    # band-centre phase is negated.
+    m = SMatrix{2,2,ComplexF32}(cis(0.3f0), cis(1.1f0), cis(-0.4f0), cis(0.9f0))
+    @test VLBIFiles._tones_to_sky(m, nothing) === m
+    @test VLBIFiles._tones_to_sky(m, [false, false]) === m
+    f = VLBIFiles._tones_to_sky(m, [false, true])
+    @test f[:, 1] == m[:, 1]                                  # USB band untouched
+    @test f[:, 2] == conj.(reverse(m[:, 2]))                  # LSB band conjugated and reversed
+    pairdelay(x) = rem(angle(x[2]) - angle(x[1]), 2π, RoundNearest)
+    midphase(x) = rem(angle(x[1]) + pairdelay(x) / 2, 2π, RoundNearest)
+    @test pairdelay(f[:, 2]) ≈ pairdelay(m[:, 2])  rtol=1e-6  # the tone-pair delay is unchanged...
+    @test midphase(f[:, 2]) ≈ -midphase(m[:, 2])   rtol=1e-6  # ...and the band-centre phase negated
+end
+
 @testitem "FITS-IDI lower-sideband acceptance (BL178AC)" begin
     using Dates, Unitful, Statistics, AxisKeys
 
@@ -1755,6 +1774,17 @@ end
         @test allequal(sign.(delays))
         @test all(d -> 80 < abs(d) < 110, delays)
         @test 90 < abs(median(delays)) < 105
+
+        # the tone phasors are on the same convention: a station's instrumental phase wander is common
+        # to its whole comb, so the per-IF tone phases of one station correlate POSITIVELY across
+        # sidebands (they correlated −0.97 before `_tones_to_sky`)
+        pc = phase_cal(uv)
+        ks = findall(==(1), pc.antenna_no)
+        wrapπ(x) = rem(x, 2π, RoundNearest)
+        φ = [(z1 = pc.pcal_1[k][1, b]; z2 = pc.pcal_1[k][2, b];
+              wrapπ(angle(z1) + wrapπ(angle(z2) - angle(z1)) / 2)) for k in ks, b in 1:8]
+        δ = reduce(hcat, [wrapπ.(φ[:, b] .- angle(sum(cis, φ[:, b]))) for b in 1:8])
+        @test all(b -> cor(δ[:, b], δ[:, b + 1]) > 0.9, 1:2:7)     # LSB vs USB of the same BBC pair
     end
 end
 
