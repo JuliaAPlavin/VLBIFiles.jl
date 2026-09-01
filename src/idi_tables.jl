@@ -198,7 +198,7 @@ Columns:
 - `cable_cal`: cable-length correction; unavailable readings are NaN.
 
 The `*_2` columns exist only when `NO_POL = 2`. Cable delay adds to tone delay:
-`τ_corrected = τ_pcal + cable_cal`.
+`τ_corrected = τ_tone + cable_cal`.
 
 Lower-sideband tones are converted to ascending sky-frequency order. Ambiguous writer conventions,
 NaN-padded transforms, and multi-FREQID files are rejected.

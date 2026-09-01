@@ -292,8 +292,9 @@ end
     @test antarr.name == "VLBA"
     @test map(a -> a.name, antarr.antennas) |> collect == [:BR, :FD, :HN, :KP, :LA, :MK, :NL, :OV, :PT, :SC]
 
-    @test frequency(uv.freq_windows[1]) == 1.5329522f10u"Hz"
-    @test frequency(uv.freq_windows[1], VLBIFiles.Interval) == VLBIFiles.Interval(1.5325522f10u"Hz", 1.5333521f10u"Hz")
+    @test frequency(uv.freq_windows[1]) == 1.5329521664e10u"Hz"
+    @test frequency(uv.freq_windows[1], VLBIFiles.Interval) ==
+          VLBIFiles.Interval(1.5325521664e10u"Hz", 1.5333521664e10u"Hz")
     @test VLBIFiles.frequencies(uv.freq_windows[1]) == (1.5329521664e10:8.0e6:1.5329521664e10)u"Hz"
 
     tbl_raw = uvtable(uv)
@@ -306,12 +307,13 @@ end
         datetime = DateTime("2010-12-24T08:06:25"),
         stokes = :RR,
         freq_spec = VLBI.FrequencyWindow(1, 6, 1.5369459f10u"Hz", 8.0f6u"Hz", 1, 1, 1.0f0),
-        spec = VLBI.VisSpec(VLBI.Baseline((:FD, :PT)), UV([4.28155f6, -2.8311578f7])),
+        spec = VLBI.VisSpec(VLBI.Baseline((:FD, :PT)),
+                            UV([4.281549937756446e6, -2.8311576823461674e7])),
         value = (0.48758677f0 - 0.09014242f0im) ±ᵤ 0.040410895f0
     )
     @test VLBI.antenna_names(tbl[12345]) == (:FD, :PT)
     @test VLBI.Baseline(tbl[12345]) == VLBI.Baseline((:FD, :PT))
-    @test UV(tbl[12345]) == UV(4.28155f6, -2.8311578f7)
+    @test UV(tbl[12345]) == UV(4.281549937756446e6, -2.8311576823461674e7)
     @test VLBI.visibility(tbl[12345]) == (0.48758677f0 - 0.09014242f0im) ±ᵤ 0.040410895f0
 end
 
@@ -475,7 +477,8 @@ end
         datetime = DateTime("1996-06-05T19:16:45.001"),
         stokes = :LL,
         freq_spec = VLBI.FrequencyWindow(1, 3, 4.84099f9u"Hz", 8.0f6u"Hz", 16, 1, 1.0f0),
-        spec = VLBI.VisSpec(VLBI.Baseline((:HN, :LA)), UV([3.623793f7, 1.2842684f7])),
+        spec = VLBI.VisSpec(VLBI.Baseline((:HN, :LA)),
+                            UV([3.623792411443742e7, 1.2842683219852392e7])),
         value = (-0.21484283f0 - 0.35979474f0im) ±ᵤ (1/√3.0233376f0)
     )
     res = filter(r -> VLBI.Baseline(r) == VLBI.Baseline((:HN, :LA)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
@@ -499,7 +502,8 @@ end
         datetime = Dates.DateTime("2017-04-10T00:58:45.005"), 
         stokes = :RR, 
         freq_spec = VLBI.FrequencyWindow(1, 1, 2.270707f11u"Hz", 1.856f9u"Hz", 1, 1, 1.0f0),
-        spec = VLBI.VisSpec(VLBI.Baseline((:AP, :AZ)), UV([2.9648207f9, -4.4939464f9])), 
+        spec = VLBI.VisSpec(VLBI.Baseline((:AP, :AZ)),
+                            UV([2.964820640761316e9, -4.493946083062656e9])),
         value = (0.5662228f0 + 0.014944182f0im) ±ᵤ (1/√117.818825f0)
     )
     res = filter(r -> VLBI.Baseline(r) == VLBI.Baseline((:AP, :AZ)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
@@ -525,7 +529,8 @@ end
         datetime = Dates.DateTime("2017-04-11T02:14:55"), 
         stokes = :RR, 
         freq_spec = VLBI.FrequencyWindow(1, 1, 2.290707f11u"Hz", 1.856f9u"Hz", 1, 1, 1.0f0),
-        spec = VLBI.VisSpec(VLBI.Baseline((:AA, :AP)), UV([684342.9f0, -1.8617382f6])), 
+        spec = VLBI.VisSpec(VLBI.Baseline((:AA, :AP)),
+                            UV([684342.8696082007, -1.8617381900120513e6])),
         value = (-1.1796279f0 - 7.8919725f0im) ±ᵤ (1/√40441.19f0)
     )
     res = filter(r -> VLBI.Baseline(r) == VLBI.Baseline((:AA, :AP)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
@@ -1046,7 +1051,7 @@ end
     fw = uv.freq_windows[1]  # nchan=1, width=8MHz
     # With nchan=1 and CRPIX=1, the single channel center IS fw.freq
     @test VLBIFiles.frequencies(fw) ≈ [ustrip(fw.freq)]u"Hz"  rtol=1e-6
-    # Average of a single channel = that channel's center
+    # Average of a single channel = that channel's center.
     @test frequency(fw, :average) ≈ fw.freq  rtol=1e-6
 end
 
@@ -1076,6 +1081,33 @@ end
     freqs = VLBIFiles.frequencies(fw)
     @test freqs[1] ≈ 8.40595875e9u"Hz"  rtol=1e-6
     @test freqs[end] ≈ 8.41295875e9u"Hz"  rtol=1e-6
+end
+
+@testitem "FrequencyWindow reference, channel mean, and occupied interval are distinct" begin
+    using Unitful, Statistics, StaticArrays
+    FW = VLBIFiles.FrequencyWindow
+    fw = FW(1, 1, 8.000f9u"Hz", 8f6u"Hz", 4, 1, 2f0)
+
+    νreference = @inferred frequency(fw)
+    νreference_explicit = @inferred frequency(fw, :reference)
+    νaverage = @inferred frequency(fw, :average)
+    νchannels = @inferred VLBIFiles.frequencies(fw)
+    νinterval = @inferred frequency(fw, VLBIFiles.Interval)
+    νendpoints = SVector(VLBIFiles.endpoints(νinterval))
+
+    @test νreference === 8.0e9u"Hz"
+    @test νreference_explicit === νreference
+    @test νchannels == (7.998e9:2e6:8.004e9)u"Hz"
+    @test νaverage === 8.001e9u"Hz" === mean(νchannels)
+    @test νendpoints == @SVector [7.997e9u"Hz", 8.005e9u"Hz"]
+
+    Frequency64 = typeof(1.0u"Hz")
+    @test νreference isa Frequency64
+    @test νreference_explicit isa Frequency64
+    @test νaverage isa Frequency64
+    @test eltype(νchannels) === Frequency64
+    @test eltype(νendpoints) === Frequency64
+    @test_throws ArgumentError frequency(fw, :unsupported)
 end
 
 @testitem "combine_windows contiguous" begin
@@ -1495,7 +1527,7 @@ end
     coli = VLBIFiles.lazycolumntable(VLBIFiles.FITS(uvi.path)["UV_DATA"])
     @test VLBIFiles.prefetch!(coli.BASELINE, 1:10) === nothing          # MmapColumn leaf
     @test VLBIFiles.prefetch!(coli.FLUX, 1:10) === nothing              # mapview over MmapColumn → recursive unwrap
-    @test VLBIFiles.prefetch!(VLBIFiles.uvtable_wide(uvi).visibility, 1:10) === nothing  # L1 mapview chain
+    @test VLBIFiles.prefetch!(VLBIFiles.uvtable_wide(uvi).visibility, 1:10) === nothing  # mapped-column chain
     # UVFITS: MmapGroupColumn + DATA mapview
     uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
     colu = VLBIFiles.lazycolumntable(VLBIFiles.GroupedHDU(VLBIFiles.FITS(uv.path).fitsfile, 1))
@@ -2343,7 +2375,7 @@ end
         @test fw.width == 1.664f9u"Hz"
         frq = VLBIFiles.frequencies(fw)
         @test issorted(frq, rev=true)
-        @test frq[1] - frq[end] ≈ fw.width * (fw.nchan - 1) / fw.nchan
+        @test frq[1] - frq[end] == 1.662375e9u"Hz"
     end
     withfile("misc/sma_masses/SVS13C.sub.SWARM.lsb.s3.170127.excerpt.uvfits") do p
         fw = only(VLBI.load(VLBI.UVData, p).freq_windows)

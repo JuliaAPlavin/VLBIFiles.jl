@@ -22,32 +22,33 @@ Base.@kwdef struct FrequencyWindow
     crpix::Float32 = 1f0
 end
 
+"FITS reference (`:reference`) or mean channel-center (`:average`) frequency of `fw`."
 function frequency(fw::FrequencyWindow, kind::Symbol=:reference)
     if kind === :reference
-        fw.freq
+        Float64(fw.freq)
     elseif kind === :average
-        @assert fw.nchan > 0
-        cdelt = fw.sideband * fw.width / fw.nchan
-        fw.freq + cdelt * ((fw.nchan + 1) / 2f0 - fw.crpix)
+        mean(frequencies(fw))
     else
         throw(ArgumentError("unsupported frequency kind: $kind"))
     end
 end
 
+"Closed spectral interval from the outer channel edges of `fw`."
 function frequency(fw::FrequencyWindow, ::Type{Interval})
     @assert fw.nchan > 0
-    cdelt = fw.sideband * fw.width / fw.nchan
-    lo = fw.freq + cdelt * (1 - fw.crpix) - cdelt / 2
-    hi = fw.freq + cdelt * (fw.nchan - fw.crpix) + cdelt / 2
+    cdelt = fw.sideband * Float64(fw.width) / fw.nchan
+    lo = frequency(fw) + cdelt * (1 - fw.crpix) - cdelt / 2
+    hi = frequency(fw) + cdelt * (fw.nchan - fw.crpix) + cdelt / 2
     return min(lo, hi) .. max(lo, hi)
 end
 
 frequency(freq::AbstractVector{<:FrequencyWindow}, ::Type{Interval}) =
     @p freq flatmap(endpoints(frequency(_, Interval))) extrema Interval(__...)
 
+"Channel-center sky frequencies of `fw`, in file order."
 function frequencies(fw::FrequencyWindow)
     @assert fw.nchan > 0
-    cdelt = fw.sideband * fw.width / fw.nchan
+    cdelt = fw.sideband * Float64(fw.width) / fw.nchan
     return Float64(fw.freq) .+ ((1:fw.nchan) .- fw.crpix) .* cdelt
 end
 
@@ -416,7 +417,7 @@ function _widetable_fitsidi(uv, fits)
     length(unique(fw.freqid for fw in uv.freq_windows)) == 1 || error("multi-FREQID files not supported")
     hdu  = unique_hdu(fits, "UV_DATA")
     fh   = read_header(hdu)
-    cols = lazycolumntable(hdu)                             # L0: FLUX/WEIGHT are faithful N-D KeyedArray columns
+    cols = lazycolumntable(hdu)                             # FLUX/WEIGHT remain faithful N-D KeyedArray columns
     _assert_uvw_seconds(fh, uvw_keys(keys(cols)))
     _assert_idi_axis_order(axis_types(fh), uv.path)
     n_stokes, nchan_per_IF, n_IF = _layout(uv); n_total = nchan_per_IF * n_IF
@@ -444,7 +445,7 @@ end
 
 function _widetable_uvfits(uv, fits)
     hdu  = GroupedHDU(fits.fitsfile, 1)
-    cols = lazycolumntable(hdu)                             # L0: DATA is a faithful N-D KeyedArray column
+    cols = lazycolumntable(hdu)                             # DATA remains a faithful N-D KeyedArray column
     isnothing(cols) && error("UVFITS file is not mmappable")
     n_stokes, nchan_per_IF, n_IF = _layout(uv); n_total = nchan_per_IF * n_IF
     n_complex = read_header(hdu)["NAXIS2"]
