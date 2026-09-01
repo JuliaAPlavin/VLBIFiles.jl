@@ -59,7 +59,7 @@ Core.eval(VLBI, Expr(:export, _names...))
 
 @reexport import ..VLBIFiles:
     VLBIFiles,
-    load, save, guess_type, ngehtsim_antenna_catalog,
+    load, save, guess_type, is_fits, DifmapModel, CleanComponents, ngehtsim_antenna_catalog,
     table, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!,
     band_frequencies, interferometer_model, model_comps, calc_table, phase_cal, system_temperature,
     gain_curve, weather, flags,

@@ -1,12 +1,21 @@
-load(T::Type{MultiComponentModel}, fimg::FitsImage) = load(T, fimg.path)
+"""
+    DifmapModel()
+    CleanComponents()
 
-function load(T::Type{MultiComponentModel}, src)
-    src = abspath(src)  # for RFC.File
-    line = first(eachline(src))
-    load(T, src, isvalid(line) && startswith(line, r"! \w+") ? Val(:mod) : Val(:fits))
-end
+The two on-disk forms of a component model, as explicit format arguments for
+`load(MultiComponentModel, src, format)`: a difmap text model (`.mod`, `.IMOD`) and the `AIPS CC`
+table of a FITS map. A caller that knows the format states it; the two-argument `load` sniffs the
+file content (`is_fits`) and dispatches to one of these.
+"""
+struct DifmapModel end
+struct CleanComponents end
 
-function load(::Type{MultiComponentModel}, src, ::Val{:mod})
+load(T::Type{MultiComponentModel}, fimg::FitsImage) = load(T, fimg.path, CleanComponents())
+
+load(T::Type{MultiComponentModel}, src) =
+    load(T, abspath(src), is_fits(abspath(src)) ? CleanComponents() : DifmapModel())
+
+function load(::Type{MultiComponentModel}, src, ::DifmapModel)
     has_data = any(line -> !isempty(strip(first(split(line, '!'; limit=2)))), eachline(src))
     mat = has_data ? readdlm(src, String, comments=true, comment_char='!')::Matrix{String} :
                      Matrix{String}(undef, 0, 7)
@@ -62,7 +71,7 @@ function _last_hdu(f::FITS, extname)
     best_hdu
 end
 
-function load(::Type{MultiComponentModel}, src, ::Val{:fits})
+function load(::Type{MultiComponentModel}, src, ::CleanComponents)
     mod = FITS(src) do f
         hdu = @something _last_hdu(f, "AIPS CC") error("no AIPS CC table in $src")
         @p hdu |>

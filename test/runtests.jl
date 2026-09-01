@@ -72,6 +72,54 @@ end
     @test VLBI.guess_type(testdata("pkg-data/alist_v6.fsumm")) == VLBI.Alist
 end
 
+@testitem "model format: declared explicitly, sniffed by content" begin
+    using Unitful, UnitfulAstro, UnitfulAngles
+    using StaticArrays
+    using VLBIFiles.FITSIO: FITS, FITSHeader, TableHDU
+
+    dir = mktempdir()
+    # a BU-style `.IMOD`: the header line is `!` followed by spaces only, with no word in it
+    imod = joinpath(dir, "0851+202Q.2026-05-01.IMOD")
+    write(imod, "!" * " "^59 * "\n   1.000000    0.000000    0.000000\n   0.250000    2.000000   90.000000\n")
+    m = VLBI.load(MultiComponentModel, imod, VLBI.DifmapModel())
+    @test length(components(m)) == 2
+    @test coords(components(m)[2]) ≈ SVector(2.0, 0.0)u"mas"
+    @test !VLBI.is_fits(imod)
+    @test VLBI.guess_type(imod) == MultiComponentModel
+    @test VLBI.load(MultiComponentModel, imod) == m
+    @test VLBI.load(imod) == m
+
+    empty = joinpath(dir, "empty.mod")
+    write(empty, "! Flux (Jy) Radius (mas)  Theta (deg)\n")
+    @test VLBI.guess_type(empty) == MultiComponentModel
+    @test isempty(components(VLBI.load(MultiComponentModel, empty)))
+
+    prose = joinpath(dir, "notes.txt")
+    write(prose, "! a comment\nthese are words, not a model\n")
+    @test_throws ErrorException VLBI.guess_type(prose)
+
+    # a FITS map with an `AIPS CC` table: the content sniff sees the SIMPLE card, whatever the name
+    fits = joinpath(dir, "map.IMAP")
+    FITS(fits, "w") do f
+        header = FITSHeader(["CTYPE1", "CRPIX1", "CDELT1", "CTYPE2", "CRPIX2", "CDELT2", "BUNIT"],
+                            Any["RA---SIN", 1.0, -1 / 3.6e6, "DEC--SIN", 1.0, 1 / 3.6e6, "JY/BEAM"],
+                            fill("", 7))
+        write(f, reshape(Float32[1, 2, 3, 4], 2, 2); header)
+        write(f, ["FLUX", "DELTAX", "DELTAY", "MAJOR AX", "MINOR AX", "POSANGLE", "TYPE OBJ"],
+              [Float32[1.0, 0.25], Float32[0, 2 / 3.6e6], Float32[0, 0], Float32[0, 0],
+               Float32[0, 0], Float32[0, 0], Float32[0, 0]];
+              hdutype = TableHDU, name = "AIPS CC", ver = 1)
+    end
+    @test VLBI.is_fits(fits)
+    @test VLBI.guess_type(fits) == VLBI.FitsImage
+    cc = VLBI.load(MultiComponentModel, fits, VLBI.CleanComponents())
+    @test length(components(cc)) == 2
+    @test flux(components(cc)[2]) ≈ 0.25u"Jy"
+    @test coords(components(cc)[2]) ≈ SVector(2.0, 0.0)u"mas"  rtol=1e-6
+    @test VLBI.load(MultiComponentModel, fits) == cc
+    @test_throws Exception VLBI.load(MultiComponentModel, fits, VLBI.DifmapModel())
+end
+
 @testitem "img don't read data" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using StaticArrays
