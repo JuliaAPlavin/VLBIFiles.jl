@@ -417,8 +417,8 @@ end
     @test all(a -> a.feed_offsets == (0.0, 0.0), antsw)
 end
 
-@testitem "uvf antenna feed_offsets defaults" begin
-    # Direct unit test: building Antenna from a NamedTuple lacking POLAA falls back to NaN
+@testitem "uvf antenna optional columns" begin
+    # An absent column leaves Antenna's own default, spelled nowhere else
     using StaticArrays
     using VLBIFiles: Antenna
     row = (
@@ -429,8 +429,24 @@ end
         # No POLAA / POLAB here
     )
     a = Antenna(row)
-    @test a.poltypes == (:R, :L)
-    @test all(isnan, a.feed_offsets)
+    @test a.poltypes === (:R, :L)
+    @test isequal(a.feed_offsets, (NaN, NaN))
+
+    # No POLTYA / POLTYB: the polarizations are unknown
+    row_nopol = (
+        ANNAME = "X3",
+        STABXYZ = SVector(1.0, 2.0, 3.0),
+        MNTSTA = 0,
+        POLAA = 45.0, POLAB = 135.0,
+    )
+    a3 = Antenna(row_nopol)
+    @test a3.poltypes === (:U, :U)
+    @test a3.feed_offsets == (deg2rad(45.0), deg2rad(135.0))
+
+    # Neither pair present: both defaults
+    a4 = Antenna((ANNAME = "X4", STABXYZ = SVector(1.0, 2.0, 3.0), MNTSTA = 0))
+    @test a4.poltypes === (:U, :U)
+    @test isequal(a4.feed_offsets, (NaN, NaN))
 
     # When POLAA/POLAB are present, conversion from degrees to radians is exact
     row_with = (

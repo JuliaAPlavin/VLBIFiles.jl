@@ -137,12 +137,11 @@ function VLBIData.Antenna(hdu_row::NamedTuple)
     if haskey(hdu_row, :ORBPARM) && !isempty(hdu_row.ORBPARM) && hdu_row.ORBPARM != 0
         @warn "Antennas with ORBPARM detected, be careful" hdu_row.ORBPARM hdu_row.ANNAME
     end
-    poltypes = haskey(hdu_row, :POLTYA) ? Symbol.((hdu_row.POLTYA, hdu_row.POLTYB)) : (:UNK, :UNK)
+    # columns the file does not carry are left to Antenna's own defaults
+    pol = haskey(hdu_row, :POLTYA) ? (; poltypes=Symbol.((hdu_row.POLTYA, hdu_row.POLTYB))) : (;)
     # FITS-IDI stores one offset per band; Antenna represents the first band.
-    feed_offsets = haskey(hdu_row, :POLAA) ?
-        deg2rad.((Float64(first(hdu_row.POLAA)), Float64(first(hdu_row.POLAB)))) :
-        (NaN, NaN)
-    Antenna(; name=Symbol(hdu_row.ANNAME), xyz=hdu_row.STABXYZ, mount_type=VLBIData.AntennaMountType.T(hdu_row.MNTSTA), poltypes, feed_offsets)
+    feeds = haskey(hdu_row, :POLAA) ? (; feed_offsets=deg2rad.((Float64(first(hdu_row.POLAA)), Float64(first(hdu_row.POLAB))))) : (;)
+    Antenna(; name=Symbol(hdu_row.ANNAME), xyz=hdu_row.STABXYZ, mount_type=VLBIData.AntennaMountType.T(hdu_row.MNTSTA), pol..., feeds...)
 end
 Base.@kwdef struct AntArray
     name::String
