@@ -53,8 +53,10 @@ struct CoherencyView{T,C,F} <: AbstractVector{SMatrix{2,2,T,4}}
     value::F
 end
 Base.size(v::CoherencyView) = (v.n_chan,)
-Base.@propagate_inbounds Base.getindex(v::CoherencyView, k::Int) =
-    map(i -> i == 0 ? v.absent : v.value(v.mat[i, k]), v.slot)
+Base.@propagate_inbounds Base.getindex(v::CoherencyView, k::Int) = map(v.slot) do i
+    @inline
+    i == 0 ? v.absent : v.value(v.mat[i, k])
+end
 # Keep iteration on the same inlined path as indexed access.
 Base.@propagate_inbounds Base.iterate(v::CoherencyView, c::Int=1) =
     c > v.n_chan ? nothing : (@inbounds(v[c]), c + 1)
