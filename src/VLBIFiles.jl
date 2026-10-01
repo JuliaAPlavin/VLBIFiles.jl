@@ -4,7 +4,7 @@ using Reexport
 using DataManipulation
 using DataManipulation.FlexiMaps: MappedArray
 using Tables
-import Tables: table, columnnames
+import Tables: columnnames
 using FITSIO: FITSHeader, FITS, TableHDU, read_header, colnames, FITSIO
 using Dates
 using Unitful, UnitfulAstro, UnitfulAngles
@@ -28,7 +28,7 @@ using Dictionaries
 using CSV
 import SkyCoords: ICRSCoords
 
-export table, uvtable, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!,
+export uvtable, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!,
     band_frequencies, interferometer_model, model_comps, calc_table, phase_cal, system_temperature,
     gain_curve, weather, flags
 
