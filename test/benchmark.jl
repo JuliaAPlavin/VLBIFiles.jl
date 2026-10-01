@@ -66,7 +66,7 @@ function sampled_rows(raw, indices)
 end
 
 p = bench_path()
-uvf = VLBI.load(VLBI.UVData, p)
+uvf = VLBIFiles.load(VLBIFiles.UVData, p)
 
 t = @elapsed raw = VLBIFiles.lazycolumntable(VLBIFiles.FITS(uvf.path)["UV_DATA"]) |> VLBIFiles.StructArray
 nrows = length(raw)

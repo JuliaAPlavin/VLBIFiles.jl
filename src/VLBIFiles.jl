@@ -28,7 +28,7 @@ using Dictionaries
 using CSV
 import SkyCoords: ICRSCoords
 
-export VLBI, table, uvtable, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!,
+export table, uvtable, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!,
     band_frequencies, interferometer_model, model_comps, calc_table, phase_cal, system_temperature,
     gain_curve, weather, flags
 
@@ -47,26 +47,5 @@ include("difmap_files.jl")
 include("alist.jl")
 include("loading.jl")
 include("ngehtsim_data.jl")
-
-baremodule VLBI
-using Reexport
-using Base: filter, !==
-
-import ..VLBIData
-_names = filter(n -> n !== :VLBI, VLBIData.names(VLBIData.VLBI))
-Core.eval(VLBI, Expr(:import, Expr(:(:), Expr(:., :., :., :VLBIData), [Expr(:., n) for n in _names]...)))
-Core.eval(VLBI, Expr(:export, _names...))
-
-@reexport import ..VLBIFiles:
-    VLBIFiles,
-    load, save, guess_type, is_fits, DifmapModel, CleanComponents, ngehtsim_antenna_catalog,
-    table, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!,
-    band_frequencies, interferometer_model, model_comps, calc_table, phase_cal, system_temperature,
-    gain_curve, weather, flags,
-    FitsImage, FrequencyWindow, UVHeader, AntArray, UVData, Alist,
-    pixel_size, pixel_steps, pixel_area,
-    image_stored, image_clean, image_residual, image_clean_with_residual
-using ..InterferometricModels
-end
 
 end

@@ -37,22 +37,22 @@ end
 @testitem "uvw_wavelengths" begin
     using Unitful
     # FITS-IDI seconds form: uvw[s] * freq[Hz] = wavelengths
-    @test @inferred(VLBI.uvw_wavelengths(1.5e-6u"s", 8.4e9u"Hz")) ≈ 12600.0
+    @test @inferred(uvw_wavelengths(1.5e-6u"s", 8.4e9u"Hz")) ≈ 12600.0
     # Length form
-    @test @inferred(VLBI.uvw_wavelengths(450.0u"m", 8.4u"GHz")) ≈ Float64(450.0) * 8.4e9 / 299792458 atol=1e-6
+    @test @inferred(uvw_wavelengths(450.0u"m", 8.4u"GHz")) ≈ Float64(450.0) * 8.4e9 / 299792458 atol=1e-6
     # Both forms agree on the same physical baseline
     uu_s = 1.5e-6u"s"
     uu_m = uu_s * u"c" |> u"m"
-    @test VLBI.uvw_wavelengths(uu_s, 8.4u"GHz") ≈ VLBI.uvw_wavelengths(uu_m, 8.4u"GHz")
+    @test uvw_wavelengths(uu_s, 8.4u"GHz") ≈ uvw_wavelengths(uu_m, 8.4u"GHz")
     # Float32 bit-exactness: must equal the old inline form `uvw / (c / freq)`
     # for any baseline+freq combination (used in real FITS-IDI processing)
     for uvw_m in (1.0f3u"m", 1.234567f4u"m", 2.2424022f6u"m"), freq in (4.84474f9u"Hz", 8.4f9u"Hz")
         old = ustrip(Unitful.NoUnits, uvw_m / (u"c" / freq))
-        @test VLBI.uvw_wavelengths(uvw_m, freq) === old
+        @test uvw_wavelengths(uvw_m, freq) === old
     end
     # Unit safety: bare numbers should be rejected
-    @test_throws MethodError VLBI.uvw_wavelengths(1.5, 8.4u"GHz")
-    @test_throws MethodError VLBI.uvw_wavelengths(1.5u"s", 8.4)
+    @test_throws MethodError uvw_wavelengths(1.5, 8.4u"GHz")
+    @test_throws MethodError uvw_wavelengths(1.5u"s", 8.4)
 end
 
 @testitem "uvw_keys" begin
@@ -68,14 +68,14 @@ end
 end
 
 @testitem "generic loading" tags=[:external_data] setup=[TestData] begin
-    @test VLBI.guess_type(testdata("pkg-data/map.fits")) == VLBI.FitsImage
-    @test VLBI.guess_type(testdata("pkg-data/vis.fits")) == VLBI.UVData
-    @test VLBI.guess_type(testdata("pkg-data/vis_multichan.vis")) == VLBI.UVData
-    @test VLBI.guess_type(testdata("pkg-data/difmap_model.mod")) == MultiComponentModel
-    @test VLBI.guess_type(testdata("pkg-data/difmap_model_empty.mod")) == MultiComponentModel
-    @test VLBI.guess_type(testdata("pkg-data/alist_v6.fsumm")) == VLBI.Alist
-    @test VLBI.guess_type(testdata("pkg-data/BL146_1.fits")) == VLBI.UVData            # FITS-IDI
-    @test VLBI.guess_type(testdata("astrogeo/leotest+1.5us.fits")) == VLBI.UVData      # FITS-IDI, 16 bands
+    @test VLBIFiles.guess_type(testdata("pkg-data/map.fits")) == VLBIFiles.FitsImage
+    @test VLBIFiles.guess_type(testdata("pkg-data/vis.fits")) == VLBIFiles.UVData
+    @test VLBIFiles.guess_type(testdata("pkg-data/vis_multichan.vis")) == VLBIFiles.UVData
+    @test VLBIFiles.guess_type(testdata("pkg-data/difmap_model.mod")) == MultiComponentModel
+    @test VLBIFiles.guess_type(testdata("pkg-data/difmap_model_empty.mod")) == MultiComponentModel
+    @test VLBIFiles.guess_type(testdata("pkg-data/alist_v6.fsumm")) == VLBIFiles.Alist
+    @test VLBIFiles.guess_type(testdata("pkg-data/BL146_1.fits")) == VLBIFiles.UVData            # FITS-IDI
+    @test VLBIFiles.guess_type(testdata("astrogeo/leotest+1.5us.fits")) == VLBIFiles.UVData      # FITS-IDI, 16 bands
 end
 
 @testitem "model format: declared explicitly, sniffed by content" begin
@@ -87,22 +87,22 @@ end
     # a BU-style `.IMOD`: the header line is `!` followed by spaces only, with no word in it
     imod = joinpath(dir, "0851+202Q.2026-05-01.IMOD")
     write(imod, "!" * " "^59 * "\n   1.000000    0.000000    0.000000\n   0.250000    2.000000   90.000000\n")
-    m = VLBI.load(MultiComponentModel, imod, VLBI.DifmapModel())
+    m = VLBIFiles.load(MultiComponentModel, imod, VLBIFiles.DifmapModel())
     @test length(components(m)) == 2
     @test coords(components(m)[2]) ≈ SVector(2.0, 0.0)u"mas"
-    @test !VLBI.is_fits(imod)
-    @test VLBI.guess_type(imod) == MultiComponentModel
-    @test VLBI.load(MultiComponentModel, imod) == m
-    @test VLBI.load(imod) == m
+    @test !VLBIFiles.is_fits(imod)
+    @test VLBIFiles.guess_type(imod) == MultiComponentModel
+    @test VLBIFiles.load(MultiComponentModel, imod) == m
+    @test VLBIFiles.load(imod) == m
 
     empty = joinpath(dir, "empty.mod")
     write(empty, "! Flux (Jy) Radius (mas)  Theta (deg)\n")
-    @test VLBI.guess_type(empty) == MultiComponentModel
-    @test isempty(components(VLBI.load(MultiComponentModel, empty)))
+    @test VLBIFiles.guess_type(empty) == MultiComponentModel
+    @test isempty(components(VLBIFiles.load(MultiComponentModel, empty)))
 
     prose = joinpath(dir, "notes.txt")
     write(prose, "! a comment\nthese are words, not a model\n")
-    @test_throws ErrorException VLBI.guess_type(prose)
+    @test_throws ErrorException VLBIFiles.guess_type(prose)
 
     # a FITS map with an `AIPS CC` table: the content sniff sees the SIMPLE card, whatever the name
     fits = joinpath(dir, "map.IMAP")
@@ -116,14 +116,14 @@ end
                Float32[0, 0], Float32[0, 0], Float32[0, 0]];
               hdutype = TableHDU, name = "AIPS CC", ver = 1)
     end
-    @test VLBI.is_fits(fits)
-    @test VLBI.guess_type(fits) == VLBI.FitsImage
-    cc = VLBI.load(MultiComponentModel, fits, VLBI.CleanComponents())
+    @test VLBIFiles.is_fits(fits)
+    @test VLBIFiles.guess_type(fits) == VLBIFiles.FitsImage
+    cc = VLBIFiles.load(MultiComponentModel, fits, VLBIFiles.CleanComponents())
     @test length(components(cc)) == 2
     @test flux(components(cc)[2]) ≈ 0.25u"Jy"
     @test coords(components(cc)[2]) ≈ SVector(2.0, 0.0)u"mas"  rtol=1e-6
-    @test VLBI.load(MultiComponentModel, fits) == cc
-    @test_throws Exception VLBI.load(MultiComponentModel, fits, VLBI.DifmapModel())
+    @test VLBIFiles.load(MultiComponentModel, fits) == cc
+    @test_throws Exception VLBIFiles.load(MultiComponentModel, fits, VLBIFiles.DifmapModel())
 end
 
 @testitem "img don't read data" tags=[:external_data] setup=[TestData] begin
@@ -132,16 +132,16 @@ end
     using Statistics
     using AxisKeys
 
-    img = VLBI.load(testdata("pkg-data/map.fits"), read_data=false)
+    img = VLBIFiles.load(testdata("pkg-data/map.fits"), read_data=false)
     @test_throws "not loaded" KeyedArray(img)
 
-    @test VLBI.pixel_size(img) ≈ 0.2u"mas"  rtol=1e-5
-    @test VLBI.pixel_steps(img) ≈ [-0.2u"mas", 0.2u"mas"]  rtol=1e-5
-    @test VLBI.pixel_area(img) ≈ 0.04u"mas^2"  rtol=1e-5
+    @test VLBIFiles.pixel_size(img) ≈ 0.2u"mas"  rtol=1e-5
+    @test VLBIFiles.pixel_steps(img) ≈ [-0.2u"mas", 0.2u"mas"]  rtol=1e-5
+    @test VLBIFiles.pixel_area(img) ≈ 0.04u"mas^2"  rtol=1e-5
     @test frequency(img) ≈ 4.344u"GHz"
 
     bm = beam(img)
-    @test VLBI.load(Beam, testdata("pkg-data/map.fits")) === bm
+    @test VLBIFiles.load(Beam, testdata("pkg-data/map.fits")) === bm
     @test effective_area(bm) ≈ 6.5519451u"mas^2"  rtol=1e-5
     @test fwhm_max(bm) ≈ 4.02887356u"mas"  rtol=1e-5
     @test fwhm_min(bm) ≈ 1.43523228u"mas"  rtol=1e-5
@@ -156,10 +156,10 @@ end
     using AxisKeys
     using SkyCoords
 
-    img = VLBI.load(testdata("pkg-data/map.fits"), read_data=true)
-    @test img.data == VLBI.load(VLBI.FitsImage, testdata("pkg-data/map.fits")).data
+    img = VLBIFiles.load(testdata("pkg-data/map.fits"), read_data=true)
+    @test img.data == VLBIFiles.load(VLBIFiles.FitsImage, testdata("pkg-data/map.fits")).data
     KA = KeyedArray(img)
-    @test KA == VLBI.load(KeyedArray, testdata("pkg-data/map.fits"))
+    @test KA == VLBIFiles.load(KeyedArray, testdata("pkg-data/map.fits"))
     @test size(KA) == (512, 512)
     @test mean(KA) ≈ 2.4069064f-5
     @test maximum(KA) ≈ 0.021357307f0
@@ -185,26 +185,26 @@ end
     tmpf = tempname()
     
     img = KeyedArray(rand(512, 256), ra=range(-10, 10, length=512)u"mas", dec=range(-20, 20, length=256)u"mas")
-    @test_throws Exception VLBI.save(tmpf, img)
+    @test_throws Exception VLBIFiles.save(tmpf, img)
 
     img = KeyedArray(rand(512, 256), ra=range(-10, 10, length=512)u"mas", dec=range(-20, 20, length=256)u"mas")*u"Jy"
-    VLBI.save(tmpf, img; freq=123)
+    VLBIFiles.save(tmpf, img; freq=123)
 
-    img_r = VLBI.load(tmpf).data
+    img_r = VLBIFiles.load(tmpf).data
     @test axiskeys(img_r, 1) ≈ axiskeys(img, 1)
     @test axiskeys(img_r, 2) ≈ axiskeys(img, 2)
     @test AxisKeys.keyless_unname(img_r) ≈ AxisKeys.keyless_unname(ustrip.(u"Jy", img))
-    @test_broken VLBI.frequency(VLBI.load(tmpf)) == 123
+    @test_broken frequency(VLBIFiles.load(tmpf)) == 123
 
     original = read(tmpf)
     invalid = KeyedArray(rand(4, 3), ra=range(-1, 1, length=4)u"mas", dec=range(-1, 1, length=3)u"mas")
-    @test_throws "Only images with Jy units" VLBI.save(tmpf, invalid)
+    @test_throws "Only images with Jy units" VLBIFiles.save(tmpf, invalid)
     @test read(tmpf) == original
 
     img = KeyedArray(rand(512, 256), ra=range(-5, 10, length=512)u"mas", dec=range(-7, 1, length=256)u"mas")*u"Jy"
-    VLBI.save(tmpf, img)
+    VLBIFiles.save(tmpf, img)
 
-    img_r = VLBI.load(tmpf).data
+    img_r = VLBIFiles.load(tmpf).data
     @test axiskeys(img_r, 1) ≈ axiskeys(img, 1)
     @test axiskeys(img_r, 2) ≈ axiskeys(img, 2)
     @test AxisKeys.keyless_unname(img_r) ≈ AxisKeys.keyless_unname(ustrip.(u"Jy", img))
@@ -216,13 +216,13 @@ end
     using Statistics
     using AxisKeys
 
-    mod = VLBI.load(MultiComponentModel, testdata("pkg-data/map.fits"))
+    mod = VLBIFiles.load(MultiComponentModel, testdata("pkg-data/map.fits"))
     @test length(components(mod)) == 361
     @test sum(flux, components(mod)) ≈ 0.038659f0u"Jy"
     @test mean(first ∘ coords, components(mod)) ≈ -0.913573508654587u"mas"
     @test mean(last ∘ coords, components(mod)) ≈ 8.145706523588233u"mas"
 
-    @test VLBI.load(MultiComponentModel, VLBI.load(testdata("pkg-data/map.fits"))) == mod
+    @test VLBIFiles.load(MultiComponentModel, VLBIFiles.load(testdata("pkg-data/map.fits"))) == mod
 end
 
 @testitem "img read two CC tables" tags=[:external_data] setup=[TestData] begin
@@ -231,11 +231,11 @@ end
     using Statistics
     using AxisKeys
 
-    img = VLBI.load(KeyedArray, testdata("pkg-data/J0743-5619_S_2011_08_13_dew_map.fits"))
+    img = VLBIFiles.load(KeyedArray, testdata("pkg-data/J0743-5619_S_2011_08_13_dew_map.fits"))
     @test size(img) == (512, 512)
     @test axiskeys(img, 1) ≈ (255.0:-1.0:-256.0)u"mas"  rtol=1e-5
 
-    mod = VLBI.load(MultiComponentModel, testdata("pkg-data/J0743-5619_S_2011_08_13_dew_map.fits"))
+    mod = VLBIFiles.load(MultiComponentModel, testdata("pkg-data/J0743-5619_S_2011_08_13_dew_map.fits"))
     @test length(components(mod)) == 25  # reads last AIPS CC table (highest EXTVER)
 end
 
@@ -245,7 +245,7 @@ end
     using Statistics
     using AxisKeys
 
-    img = VLBI.load(testdata("pkg-data/map_stacked.fits"), read_data=true)
+    img = VLBIFiles.load(testdata("pkg-data/map_stacked.fits"), read_data=true)
     KA = KeyedArray(img)
     @test size(KA) == (512, 512)
     @test maximum(KA) ≈ 0.5073718945185344
@@ -254,7 +254,7 @@ end
     bm = beam(img)
     @test fwhm_min(bm) == fwhm_max(bm)
 
-    @test_broken mod = VLBI.load(MultiComponentModel, testdata("pkg-data/map_stacked.fits"))
+    @test_broken mod = VLBIFiles.load(MultiComponentModel, testdata("pkg-data/map_stacked.fits"))
 end
 
 @testitem "img clean/residual/combined" tags=[:external_data] setup=[TestData] begin
@@ -262,31 +262,31 @@ end
     using Unitful, UnitfulAngles, UnitfulAstro
     using StaticArrays
 
-    img = VLBI.load(testdata("pkg-data/map.fits"))
+    img = VLBIFiles.load(testdata("pkg-data/map.fits"))
     nativebeam = Beam(img)
     newbeam = Beam(CircularGaussian, σ = 5u"mas")
     @test with_axiskeys(grid)(img) |> size == (512, 512)
     
-    @test VLBI.image_stored(KeyedArray, img)(0, 0) ≈ 0.021357307f0
+    @test VLBIFiles.image_stored(KeyedArray, img)(0, 0) ≈ 0.021357307f0
 
-    @test VLBI.image_clean(img; beam=nativebeam)(SVector(0,0)) ≈ 0.021302195437816945
-    @test VLBI.image_clean(img; beam=nativebeam)(SVector(3,0)u"mas") ≈ 0.0003380008663429093
-    @test VLBI.image_clean(img; beam=newbeam)(SVector(3,0)u"mas") ≈ 0.02823164807298988
+    @test VLBIFiles.image_clean(img; beam=nativebeam)(SVector(0,0)) ≈ 0.021302195437816945
+    @test VLBIFiles.image_clean(img; beam=nativebeam)(SVector(3,0)u"mas") ≈ 0.0003380008663429093
+    @test VLBIFiles.image_clean(img; beam=newbeam)(SVector(3,0)u"mas") ≈ 0.02823164807298988
     xy = rand(SVector{2,Float64})u"mas"
-    @test VLBI.image_clean(img)(xy) == VLBI.image_clean(img; beam=nativebeam)(xy)
+    @test VLBIFiles.image_clean(img)(xy) == VLBIFiles.image_clean(img; beam=nativebeam)(xy)
 
-    @test VLBI.image_clean_with_residual(img)(xy) == VLBI.image_clean_with_residual(img; beam=nativebeam)(xy)
-    @test VLBI.image_clean_with_residual(KeyedArray, img) == VLBI.image_clean(KeyedArray, img) + VLBI.image_residual(KeyedArray, img)
-    @test VLBI.image_clean_with_residual(KeyedArray, img; beam=newbeam) == VLBI.image_clean(KeyedArray, img; beam=newbeam) + VLBI.image_residual(KeyedArray, img)
+    @test VLBIFiles.image_clean_with_residual(img)(xy) == VLBIFiles.image_clean_with_residual(img; beam=nativebeam)(xy)
+    @test VLBIFiles.image_clean_with_residual(KeyedArray, img) == VLBIFiles.image_clean(KeyedArray, img) + VLBIFiles.image_residual(KeyedArray, img)
+    @test VLBIFiles.image_clean_with_residual(KeyedArray, img; beam=newbeam) == VLBIFiles.image_clean(KeyedArray, img; beam=newbeam) + VLBIFiles.image_residual(KeyedArray, img)
 
     xy = with_axiskeys(grid)(SVector, img) |> rand
     @testset "lazy-mat" for (lazy, materialized) in Any[
-        (VLBI.image_stored(img), VLBI.image_stored(KeyedArray, img)),
-        (VLBI.image_clean(img), VLBI.image_clean(KeyedArray, img)),
-        (VLBI.image_clean(img; beam=newbeam), VLBI.image_clean(KeyedArray, img; beam=newbeam)),
-        (VLBI.image_residual(img), VLBI.image_residual(KeyedArray, img)),
-        (VLBI.image_clean_with_residual(img), VLBI.image_clean_with_residual(KeyedArray, img)),
-        (VLBI.image_clean_with_residual(img; beam=newbeam), VLBI.image_clean_with_residual(KeyedArray, img; beam=newbeam)),
+        (VLBIFiles.image_stored(img), VLBIFiles.image_stored(KeyedArray, img)),
+        (VLBIFiles.image_clean(img), VLBIFiles.image_clean(KeyedArray, img)),
+        (VLBIFiles.image_clean(img; beam=newbeam), VLBIFiles.image_clean(KeyedArray, img; beam=newbeam)),
+        (VLBIFiles.image_residual(img), VLBIFiles.image_residual(KeyedArray, img)),
+        (VLBIFiles.image_clean_with_residual(img), VLBIFiles.image_clean_with_residual(KeyedArray, img)),
+        (VLBIFiles.image_clean_with_residual(img; beam=newbeam), VLBIFiles.image_clean_with_residual(KeyedArray, img; beam=newbeam)),
     ]
         @test lazy(SVector(0, 0)) > 0
         @test lazy(SVector(0, 0)) ≈ materialized(0, 0)
@@ -300,7 +300,7 @@ end
     using Statistics
     using AxisKeys
 
-    img = VLBI.load(testdata("pkg-data/sampling_mean.fits"), read_data=true)
+    img = VLBIFiles.load(testdata("pkg-data/sampling_mean.fits"), read_data=true)
     KA = KeyedArray(img)
     @test size(KA) == (256, 256)
     @test maximum(KA) ≈ 0.0022970616631588308
@@ -316,7 +316,7 @@ end
     using AxisKeys
 
     p = testdata("pkg-data/M87_EHT_2018_3644_b3.fits")
-    img = VLBI.load(p)
+    img = VLBIFiles.load(p)
     KA = KeyedArray(img)
     @test size(KA) == (128, 128)
     @test maximum(KA) ≈ 7.676266878722255
@@ -333,7 +333,7 @@ end
     using StaticArrays
     using DataManipulation
 
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))
     @test uv.header.object == "J1033+6051"
     @test Date(uv.header) === Date(2010, 12, 24)
     @test uv.header.stokes == [:RR, :LL, :RL, :LR]
@@ -358,15 +358,15 @@ end
     @test tbl[12345] == (
         datetime = DateTime("2010-12-24T08:06:25"),
         stokes = :RR,
-        freq_spec = VLBI.FrequencyWindow(1, 6, 1.5369459f10u"Hz", 8.0f6u"Hz", 1, 1, 1.0f0),
-        spec = VLBI.VisSpec(VLBI.Baseline((:FD, :PT)),
+        freq_spec = VLBIFiles.FrequencyWindow(1, 6, 1.5369459f10u"Hz", 8.0f6u"Hz", 1, 1, 1.0f0),
+        spec = VisSpec(Baseline((:FD, :PT)),
                             UV([4.281549937756446e6, -2.8311576823461674e7])),
         value = (0.48758677f0 - 0.09014242f0im) ±ᵤ 0.040410895f0
     )
-    @test VLBI.antenna_names(tbl[12345]) == (:FD, :PT)
-    @test VLBI.Baseline(tbl[12345]) == VLBI.Baseline((:FD, :PT))
+    @test antenna_names(tbl[12345]) == (:FD, :PT)
+    @test Baseline(tbl[12345]) == Baseline((:FD, :PT))
     @test UV(tbl[12345]) == UV(4.281549937756446e6, -2.8311576823461674e7)
-    @test VLBI.visibility(tbl[12345]) == (0.48758677f0 - 0.09014242f0im) ±ᵤ 0.040410895f0
+    @test visibility(tbl[12345]) == (0.48758677f0 - 0.09014242f0im) ±ᵤ 0.040410895f0
 end
 
 @testitem "uvf antenna polarization" tags=[:external_data] setup=[TestData] begin
@@ -377,7 +377,7 @@ end
     using StaticArrays
     using DataManipulation
 
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))
     antarr = only(uv.ant_arrays)
     @test antarr[2].name == :FD
     @test antarr[2].poltypes == (:R, :L)
@@ -403,14 +403,14 @@ end
     # UVFITS keeps the feeds in its AN table, FITS-IDI in a separate ANTENNA HDU that `AntArray`
     # merges into ARRAY_GEOMETRY row by row (src/uvdata.jl). A VLBA file: POLTYA="R"/POLTYB="L"
     # with POLAA=POLAB=0 for every one of the 10 antennas, per AIPS Memo 114 §3.1.
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits"))
     ants = only(uv.ant_arrays).antennas
     @test length(ants) == 10
     @test all(a -> a.poltypes == (:R, :L), ants)
     @test all(a -> a.feed_offsets == (0.0, 0.0), ants)
 
     # the same HDU with linear feeds: all 14 WSRT dishes are X/Y, again with zero feed offsets
-    uvw = VLBI.load(VLBI.UVData, testdata("jive/ep075f_WSRT.IDI1"))
+    uvw = VLBIFiles.load(VLBIFiles.UVData, testdata("jive/ep075f_WSRT.IDI1"))
     antsw = only(uvw.ant_arrays).antennas
     @test length(antsw) == 14
     @test all(a -> a.poltypes == (:X, :Y), antsw)
@@ -451,34 +451,34 @@ end
     using VLBIFiles.Uncertain
 
     file = testdata("pkg-data/vis.fits")
-    uvtbl_raw = VLBI.load(file) |> uvtable
+    uvtbl_raw = VLBIFiles.load(file) |> uvtable
     uvtbl = filter(r -> r.stokes ∈ (:RR, :LL), uvtbl_raw)
 
     # compute closures from data:
     gr = @p uvtbl group_vg((;_.freq_spec, _.stokes, _.datetime)) first
     @test length(gr) == 10
 
-    cla_gr = VLBI.VLBIData.closures_scan(ClosureAmpSpec, gr)
+    cla_gr = VLBIData.closures_scan(ClosureAmpSpec, gr)
     @test length(cla_gr) == 15
     @test cla_gr[7][[:stokes, :value,]] == (
         stokes = :RR,
         value = (0.7357933f0 + 0.08911123f0im) ±ᵤ 0.15352207f0,
     )
 
-    clp_gr = VLBI.VLBIData.closures_scan(ClosurePhaseSpec, gr)
+    clp_gr = VLBIData.closures_scan(ClosurePhaseSpec, gr)
     @test length(clp_gr) == 10
     @test clp_gr[7][[:stokes, :value,]] == (
         stokes = :RR,
         value = (0.1127984f0 - 0.023669038f0im) ±ᵤ 0.021634521f0,
     )
 
-    cla_all = VLBI.VLBIData.closures_all(ClosureAmpSpec, uvtbl)
+    cla_all = VLBIData.closures_all(ClosureAmpSpec, uvtbl)
     @test length(cla_all) == 507852
     @test isconcretetype(eltype(cla_all))
     nt = NamedTuple{fieldnames(eltype(cla_gr))}
     @test (@p cla_all group_vg((;_.freq_spec, _.stokes, _.datetime)) first map(nt)) == collect(cla_gr)
 
-    clp_all = VLBI.VLBIData.closures_all(ClosurePhaseSpec, uvtbl)
+    clp_all = VLBIData.closures_all(ClosurePhaseSpec, uvtbl)
     @test length(clp_all) == 146772
     @test isconcretetype(eltype(clp_all))
     nt = NamedTuple{fieldnames(eltype(clp_gr))}
@@ -488,12 +488,12 @@ end
 @testitem "UVFITS 0113-118 model phase convention" tags=[:external_data] setup=[TestData] begin
     using AxisKeys
 
-    uv = VLBI.load(VLBI.UVData, testdata("mojave/0113-118.u.2026_01_09.uvf"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("mojave/0113-118.u.2026_01_09.uvf"))
     table = VLBIFiles.uvtable_wide(uv)
-    model = VLBI.load(
+    model = VLBIFiles.load(
         MultiComponentModel,
         testdata("mojave/0113-118.u.2026_01_09.aips-cc.fits"),
-        VLBI.CleanComponents(),
+        VLBIFiles.CleanComponents(),
     )
 
     # The compact AIPS-CC table is losslessly extracted from the contemporaneous map, so its
@@ -512,10 +512,10 @@ end
         nonpositive_weight = 0
         for (i, row) in enumerate(table), receptor in receptors, channel in axes(row.visibility, 2)
             frequency = axiskeys(row.visibility, :freq)[channel]
-            uvw = VLBI.UV(row.uvw[1], row.uvw[2])
+            uvw = UV(row.uvw[1], row.uvw[2])
             weight = row.weight[receptor, channel]
             observed = row.visibility[receptor, channel]
-            predicted = visibility(model, VLBI.uvw_wavelengths.(uvw, frequency))
+            predicted = visibility(model, uvw_wavelengths.(uvw, frequency))
             isfinite(weight) || error("nonfinite UVFITS weight at row $i")
             isfinite(observed) || error("nonfinite UVFITS visibility at row $i")
             isfinite(predicted) || error("nonfinite model prediction at row $i")
@@ -539,15 +539,15 @@ end
     using AxisKeys
     using DataManipulation: filterview, group_vg
 
-    uv = VLBI.load(
-        VLBI.UVData,
+    uv = VLBIFiles.load(
+        VLBIFiles.UVData,
         testdata("vlba-difx/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.excerpt.idifits"),
     )
     table = VLBIFiles.uvtable_wide(uv)
-    model = VLBI.load(
+    model = VLBIFiles.load(
         MultiComponentModel,
         testdata("mojave/0316+413.u.2011_12_12.aips-cc.fits"),
-        VLBI.CleanComponents(),
+        VLBIFiles.CleanComponents(),
     )
 
     @test length(components(model)) == 984
@@ -568,7 +568,7 @@ end
         direction = (p, q) == (a, b) ? 1 : (p, q) == (b, a) ? -1 :
             error("baseline $((p, q)) is not requested pair $((a, b))")
         frequency = axiskeys(row.visibility, :freq)[channel]
-        uvw = direction .* VLBI.uvw_wavelengths.(VLBI.UV(row.uvw[1], row.uvw[2]), frequency)
+        uvw = direction .* uvw_wavelengths.(UV(row.uvw[1], row.uvw[2]), frequency)
         return visibility(model, uvw)
     end
     ordered_baseline(row, a, b) = row.baseline.antennas == (a, b) || row.baseline.antennas == (b, a)
@@ -635,17 +635,17 @@ end
     using Statistics
     using DataManipulation
 
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))
     tbl = filter(r -> r.stokes ∈ (:RR, :LL), uvtable(uv))
 
-    avg = VLBI.average_data(VLBI.ByFrequency(), tbl)
+    avg = VLBIData.average_data(VLBIData.ByFrequency(), tbl)
     @test length(avg) < length(tbl)
     @test isconcretetype(eltype(avg))
 
     # all rows get the same merged freq_spec
     @test allequal(avg.freq_spec)
     fs = avg.freq_spec[1]
-    @test fs isa VLBI.FrequencyWindow
+    @test fs isa VLBIFiles.FrequencyWindow
     @test fs.freq ≈ mean(VLBIFiles.frequencies(uv.freq_windows))   # band center over all channels
     @test fs.width ≈ sum(fw -> fw.width, uv.freq_windows)
 
@@ -663,19 +663,19 @@ end
     using Statistics
     using StaticArrays
 
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis_multichan.vis"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis_multichan.vis"))
     @test length(uv.freq_windows) == 8
     @test VLBIFiles.frequencies(uv.freq_windows[1]) == (4.600990208e9:500000.0:4.608490208e9)u"Hz"
     df = uvtable(uv)
     target = (
         datetime = DateTime("1996-06-05T19:16:45.001"),
         stokes = :LL,
-        freq_spec = VLBI.FrequencyWindow(1, 3, 4.84099f9u"Hz", 8.0f6u"Hz", 16, 1, 1.0f0),
-        spec = VLBI.VisSpec(VLBI.Baseline((:HN, :LA)),
+        freq_spec = VLBIFiles.FrequencyWindow(1, 3, 4.84099f9u"Hz", 8.0f6u"Hz", 16, 1, 1.0f0),
+        spec = VisSpec(Baseline((:HN, :LA)),
                             UV([3.623792411443742e7, 1.2842683219852392e7])),
         value = (-0.21484283f0 - 0.35979474f0im) ±ᵤ (1/√3.0233376f0)
     )
-    res = filter(r -> VLBI.Baseline(r) == VLBI.Baseline((:HN, :LA)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
+    res = filter(r -> Baseline(r) == Baseline((:HN, :LA)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
     @test res == target
     @test map(typeof, res) == map(typeof, target)
 end
@@ -688,18 +688,18 @@ end
     using StaticArrays
     using SkyCoords
 
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/hops_3600_OJ287_LO+HI.medcal_dcal_full.uvfits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/hops_3600_OJ287_LO+HI.medcal_dcal_full.uvfits"))
     @test length(uv.freq_windows) == 2
     df = uvtable(uv)
     target = (
         datetime = Dates.DateTime("2017-04-10T00:58:45.005"), 
         stokes = :RR, 
-        freq_spec = VLBI.FrequencyWindow(1, 1, 2.270707f11u"Hz", 1.856f9u"Hz", 1, 1, 1.0f0),
-        spec = VLBI.VisSpec(VLBI.Baseline((:AP, :AZ)),
+        freq_spec = VLBIFiles.FrequencyWindow(1, 1, 2.270707f11u"Hz", 1.856f9u"Hz", 1, 1, 1.0f0),
+        spec = VisSpec(Baseline((:AP, :AZ)),
                             UV([2.964820640761316e9, -4.493946083062656e9])),
         value = (0.5662228f0 + 0.014944182f0im) ±ᵤ (1/√117.818825f0)
     )
-    res = filter(r -> VLBI.Baseline(r) == VLBI.Baseline((:AP, :AZ)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
+    res = filter(r -> Baseline(r) == Baseline((:AP, :AZ)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
     @test res == target
     @test map(typeof, res) == map(typeof, target)
 
@@ -714,18 +714,18 @@ end
     using StaticArrays
     using SkyCoords
 
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/SR1_3C279_2017_101_hi_hops_netcal_StokesI.uvfits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/SR1_3C279_2017_101_hi_hops_netcal_StokesI.uvfits"))
     @test length(uv.freq_windows) == 1
     df = uvtable(uv)
     target = (
         datetime = Dates.DateTime("2017-04-11T02:14:55"), 
         stokes = :RR, 
-        freq_spec = VLBI.FrequencyWindow(1, 1, 2.290707f11u"Hz", 1.856f9u"Hz", 1, 1, 1.0f0),
-        spec = VLBI.VisSpec(VLBI.Baseline((:AA, :AP)),
+        freq_spec = VLBIFiles.FrequencyWindow(1, 1, 2.290707f11u"Hz", 1.856f9u"Hz", 1, 1, 1.0f0),
+        spec = VisSpec(Baseline((:AA, :AP)),
                             UV([684342.8696082007, -1.8617381900120513e6])),
         value = (-1.1796279f0 - 7.8919725f0im) ±ᵤ (1/√40441.19f0)
     )
-    res = filter(r -> VLBI.Baseline(r) == VLBI.Baseline((:AA, :AP)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
+    res = filter(r -> Baseline(r) == Baseline((:AA, :AP)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
     @test res == target
     @test map(typeof, res) == map(typeof, target)
 
@@ -739,17 +739,17 @@ end
     using StaticArrays
     using SkyCoords
 
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/datafile_01-01_230GHz.uvfits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/datafile_01-01_230GHz.uvfits"))
     @test length(uv.freq_windows) == 1
     df = uvtable(uv)
-    @test VLBI.visibility(df[1]) ≈ -0.0061733737f0 + 0.052109245f0im
+    @test visibility(df[1]) ≈ -0.0061733737f0 + 0.052109245f0im
 
     @test ICRSCoords(uv) ≈ ICRSCoords(187.70595|>deg2rad, 12.39112|>deg2rad)
 end
 
 @testitem "uvtable fitsidi" tags=[:external_data] setup=[TestData] begin
     using AxisKeys, Logging
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits"))
     t = uvtable(uv)
     @test length(t) == 128000               # 1000 records × 32 channels × 4 stokes, all weights > 0
     @test isconcretetype(eltype(t))
@@ -761,7 +761,7 @@ end
     @test length(VLBIFiles.sources(uv)) == 6
     @test allequal(wt.source)
     @test_logs min_level=Logging.Warn uvtable(uv)
-    uvj = VLBI.load(VLBI.UVData, testdata("jive/n09q2_1_1-shortened.IDI1"))   # 3 catalogue entries, 1 in the data
+    uvj = VLBIFiles.load(VLBIFiles.UVData, testdata("jive/n09q2_1_1-shortened.IDI1"))   # 3 catalogue entries, 1 in the data
     @test length(VLBIFiles.sources(uvj)) == 3
     @test allequal(VLBIFiles.uvtable_wide(uvj).source)
     @test_logs min_level=Logging.Warn uvtable(uvj)
@@ -769,12 +769,12 @@ end
 
 @testitem "sources" tags=[:external_data] setup=[TestData] begin
     using SkyCoords, Dictionaries
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))        # single-source UVFITS
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))        # single-source UVFITS
     s = VLBIFiles.sources(uv)
     @test s isa Dictionary{Int}
     @test s[1].name === Symbol("J1033+6051")     # the OBJECT card, this file's only source
     @test s[1].coords isa ICRSCoords
-    uvi = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))   # FITS-IDI, SOURCE HDU id column is `ID_NO.`
+    uvi = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits"))   # FITS-IDI, SOURCE HDU id column is `ID_NO.`
     si = VLBIFiles.sources(uvi)
     @test si isa Dictionary{Int}
     # the catalogue is the whole SOURCE table keyed by `ID_NO.`, not only the observed sources
@@ -792,7 +792,7 @@ end
     # and `UV_DATA axis order`; what is left here is the frequency/date header and the axis helpers.
     p = testdata("pkg-data/BL146_1.fits")
 
-    uvf = VLBI.load(VLBI.UVData, p)
+    uvf = VLBIFiles.load(VLBIFiles.UVData, p)
 
     @test length(uvf.freq_windows) == 4
 
@@ -818,7 +818,7 @@ end
     # a single Stokes and 16 bands, so a length-1 STOKES axis and the multi-band FLUX/WEIGHT shapes.
     p = testdata("astrogeo/leotest+1.5us.fits")
 
-    uvf = VLBI.load(VLBI.UVData, p)
+    uvf = VLBIFiles.load(VLBIFiles.UVData, p)
 
     @test length(uvf.freq_windows) == 16
 
@@ -870,7 +870,7 @@ end
     using Unitful
 
     p = testdata("pkg-data/GOALS_GroupS2_Ref59_Cals_Avg.idi")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test uv.header.stokes == [:XX, :YY, :XY, :YX]     # linear feeds
 
     # (3) eight bands, each a single averaged channel
@@ -1041,7 +1041,7 @@ end
 
     p = testdata("pkg-data/DDTSUVDATA.fits")
 
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test uv.header.date_obs == Date(1984, 1, 29)
     @test uv.header.stokes == [:RR, :LL, :RL, :LR]
     @test frequency(uv.header) ≈ 1.420014u"GHz" rtol=1e-4
@@ -1062,7 +1062,7 @@ end
 
     p = testdata("pkg-data/0332-391.uvfits")
 
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test uv.header.date_obs == Date(2001, 5, 20)
     @test uv.header.stokes == [:I, :Q, :U, :V]
     @test frequency(uv.header) ≈ 1.432u"GHz" rtol=1e-3
@@ -1091,7 +1091,7 @@ end
 
     p = testdata("pkg-data/mwa_1061316296.uvfits")
 
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test uv.header.stokes == [:XX, :YY, :XY, :YX]
     @test uv.header.date_obs == Date(2013, 8, 23)
     @test frequency(uv.header) ≈ 167.075u"MHz" rtol=1e-3
@@ -1111,7 +1111,7 @@ end
 
     p = testdata("pkg-data/paper_zen.uvfits")
 
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test uv.header.stokes == [:XY]
     @test uv.header.date_obs == Date(2014, 7, 27)
     @test frequency(uv.header) ≈ 100.0u"MHz" rtol=1e-3
@@ -1128,37 +1128,37 @@ end
 @testitem "difmap model" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
 
-    mod = VLBI.load(testdata("pkg-data/difmap_model.mod"))
+    mod = VLBIFiles.load(testdata("pkg-data/difmap_model.mod"))
     @test length(components(mod)) == 4
     @test map(flux, components(mod)) |> collect ≈ [0.522, 0.0217, 0.0176, 0.2145]u"Jy"  rtol=0.01
     @test map(fwhm_max, components(mod)) |> collect ≈ [0.135, 0.463, 1.99, 0]u"mas"  rtol=0.01
     @test coords(components(mod)[1]) ≈ [-0.000662, -0.00123]u"mas" rtol=0.01
 
-    mod_empty = VLBI.load(testdata("pkg-data/difmap_model_empty.mod"))
+    mod_empty = VLBIFiles.load(testdata("pkg-data/difmap_model_empty.mod"))
     @test isempty(components(mod_empty))
 
-    mod_clean = VLBI.load(testdata("pkg-data/difmap_model_clean.mod"))
+    mod_clean = VLBIFiles.load(testdata("pkg-data/difmap_model_clean.mod"))
     @test length(components(mod_clean)) == 631
     @test isconcretetype(eltype(components(mod_clean)))
     @test eltype(components(mod_clean)) <: Point
 
-    mod_map = VLBI.load(MultiComponentModel, testdata("pkg-data/map.fits"))
+    mod_map = VLBIFiles.load(MultiComponentModel, testdata("pkg-data/map.fits"))
 
     tmpf = tempname()
-    VLBI.save(tmpf, mod)
-    @test VLBI.load(tmpf) == mod
-    VLBI.save(tmpf, mod_empty)
-    @test VLBI.load(tmpf) == mod_empty
-    VLBI.save(tmpf, mod_clean)
-    @test VLBI.load(tmpf) == mod_clean
-    VLBI.save(tmpf, mod_map)
-    @test VLBI.load(tmpf) ≈ mod_map  rtol=1e-4  # approx because saving to *.mod involves rounding; also Float32 vs 64
+    VLBIFiles.save(tmpf, mod)
+    @test VLBIFiles.load(tmpf) == mod
+    VLBIFiles.save(tmpf, mod_empty)
+    @test VLBIFiles.load(tmpf) == mod_empty
+    VLBIFiles.save(tmpf, mod_clean)
+    @test VLBIFiles.load(tmpf) == mod_clean
+    VLBIFiles.save(tmpf, mod_map)
+    @test VLBIFiles.load(tmpf) ≈ mod_map  rtol=1e-4  # approx because saving to *.mod involves rounding; also Float32 vs 64
 end
 
 @testitem "frequency correctness CRPIX=1" tags=[:external_data] setup=[TestData] begin
     using Unitful
 
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))
     fw = uv.freq_windows[1]  # nchan=1, width=8MHz
     # With nchan=1 and CRPIX=1, the single channel center IS fw.freq
     @test VLBIFiles.frequencies(fw) ≈ [ustrip(fw.freq)]u"Hz"  rtol=1e-6
@@ -1169,7 +1169,7 @@ end
 @testitem "frequency correctness CRPIX=1 multichan" tags=[:external_data] setup=[TestData] begin
     using Unitful
 
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis_multichan.vis"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis_multichan.vis"))
     fw = uv.freq_windows[1]  # nchan=16, ch_width=500kHz
     freqs = VLBIFiles.frequencies(fw)
     # First channel center should be at fw.freq (not fw.freq + ch_width/2)
@@ -1184,7 +1184,7 @@ end
 
     p = testdata("pkg-data/BL146_1.fits")
 
-    uvf = VLBI.load(VLBI.UVData, p)
+    uvf = VLBIFiles.load(VLBIFiles.UVData, p)
     fw = uvf.freq_windows[1]  # nchan=8, CRPIX=0.53125
 
     # Correct channel 1 freq: CRVAL + BANDFREQ + CDELT*(1 - CRPIX)
@@ -1271,8 +1271,8 @@ end
     using StaticArrays
     using DataManipulation
 
-    df = VLBI.load(testdata("pkg-data/alist_v6.fsumm"))
-    @test df == VLBI.load(VLBI.Alist, testdata("pkg-data/alist_v6.fsumm"))
+    df = VLBIFiles.load(testdata("pkg-data/alist_v6.fsumm"))
+    @test df == VLBIFiles.load(VLBIFiles.Alist, testdata("pkg-data/alist_v6.fsumm"))
     @test length(df) == 318
     @test isconcretetype(eltype(df))
 
@@ -1284,18 +1284,18 @@ end
     r1 = df[1]
     @test r1.source == Symbol("J1512-0905")
     @test r1.datetime == DateTime(2016, 4, 8, 9, 8, 0)
-    @test VLBI.antenna_names(r1) == (:L, :L)
+    @test antenna_names(r1) == (:L, :L)
     @test UV(r1) == UV(0.0, 0.0)
     @test r1.snr ≈ 377927.47
 
     # cross-correlation entry
     r33 = df[33]
     @test r33.source == Symbol("3C279")
-    @test VLBI.antenna_names(r33) == (:A, :S)
+    @test antenna_names(r33) == (:A, :S)
     @test r33.stokes == :XL
     @test r33.snr ≈ 96.028893
     @test UV(r33) == UV(6208e6, -3597e6)
-    @test abs(VLBI.visibility(r33)) ≈ 2.5406718e-4  rtol=1e-4
+    @test abs(visibility(r33)) ≈ 2.5406718e-4  rtol=1e-4
 
     # freq_spec synthesized from ref_freq
     @test r1.freq_spec ≈ 228.166197u"GHz"  rtol=1e-4
@@ -1307,7 +1307,7 @@ end
 
     p = testdata("pkg-data/J1256-0547_X_2020_10_18_pet_vis.fits")
 
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test uv.header.object == "J1256-0547"
     @test uv.header.date_obs == Date(2020, 10, 18)
     @test length(uv.ant_arrays) == 3
@@ -1329,9 +1329,9 @@ end
 
     # Verify array index is used correctly in Baseline_from_fits
     # Array 1 (frac=0.0): 8 antennas, Array 2 (frac≈0.01): 9, Array 3 (frac≈0.02): 10
-    @test VLBIFiles.Baseline_from_fits(258.0, uv.ant_arrays) === VLBI.Baseline((:BR, :FD))    # array 1
-    @test VLBIFiles.Baseline_from_fits(Float32(265.01), uv.ant_arrays) === VLBI.Baseline((:BR, :SC))  # array 2, ant 9
-    @test VLBIFiles.Baseline_from_fits(Float32(266.02), uv.ant_arrays) === VLBI.Baseline((:BR, :SC))  # array 3, ant 10
+    @test VLBIFiles.Baseline_from_fits(258.0, uv.ant_arrays) === Baseline((:BR, :FD))    # array 1
+    @test VLBIFiles.Baseline_from_fits(Float32(265.01), uv.ant_arrays) === Baseline((:BR, :SC))  # array 2, ant 9
+    @test VLBIFiles.Baseline_from_fits(Float32(266.02), uv.ant_arrays) === Baseline((:BR, :SC))  # array 3, ant 10
 end
 
 @testitem "grouphdu double BSCALE/BZERO scaling" tags=[:external_data] setup=[TestData] begin
@@ -1444,7 +1444,7 @@ end
 @testitem "antenna catalog" tags=[:external_data] setup=[TestData] begin
     using LinearAlgebra
 
-    cat = VLBI.ngehtsim_antenna_catalog()
+    cat = VLBIFiles.ngehtsim_antenna_catalog()
     @test length(cat) == 113
     @test all(a -> a isa Antenna, cat)
     @test allunique(a.name for a in cat)
@@ -1464,7 +1464,7 @@ end
     @test 6.3e6 < norm(ali.xyz) < 6.4e6
 
     # cross-check geodetic→ECEF against real ECEF from EHT UVFITS
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/SR1_3C279_2017_101_hi_hops_netcal_StokesI.uvfits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/SR1_3C279_2017_101_hi_hops_netcal_StokesI.uvfits"))
     fits_smt = only(filter(a -> a.name == :AZ, values(only(uv.ant_arrays).antennas)))
     cat_smt = only(filter(a -> a.name == :SMT, cat))
     @test norm(fits_smt.xyz - cat_smt.xyz) < 100  # meters
@@ -1538,7 +1538,7 @@ end
 
 @testitem "lazycolumntable groupdata labeling" tags=[:external_data] setup=[TestData] begin
     using AxisKeys
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))
     cols = VLBIFiles.lazycolumntable(VLBIFiles.GroupedHDU(VLBIFiles.FITS(uv.path).fitsfile, 1))
     nd = cols.DATA[1]
     @test nd isa KeyedArray
@@ -1554,7 +1554,7 @@ end
 @testitem "uvtable_wide" tags=[:external_data] setup=[TestData] begin
     using AxisKeys, Unitful, StaticArrays, Dates
     for path in (testdata("pkg-data/vis.fits"), testdata("pkg-data/BL146_1.fits"))     # UVFITS, FITS-IDI
-        uv = VLBI.load(VLBI.UVData, path)
+        uv = VLBIFiles.load(VLBIFiles.UVData, path)
         wt = VLBIFiles.uvtable_wide(uv)
         @test propertynames(wt) ⊇ (:baseline, :datetime, :uvw, :source, :source_id, :visibility, :weight)
         @test wt.baseline isa AbstractVector{<:Baseline{Symbol}}
@@ -1570,7 +1570,7 @@ end
 @testitem "multi-source FITS-IDI" tags=[:external_data] setup=[TestData] begin
     # SOURCE lists the whole experiment's catalogue (4 entries, the `PT` ones never observed here) while
     # the data carry ids 2 and 4 only -- the ids a wide table maps through are not 1:n.
-    uv = VLBI.load(VLBI.UVData, testdata("astrogeo/VLBA_BD152IE_gatedie_BIN0_SRC0_0_121231T205433.excerpt.idifits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("astrogeo/VLBA_BD152IE_gatedie_BIN0_SRC0_0_121231T205433.excerpt.idifits"))
     srcs = VLBIFiles.sources(uv)
     @test sort(collect(keys(srcs))) == [1, 2, 3, 4]
     @test [srcs[i].name for i in 1:4] == [Symbol("J1136+1551PT"), Symbol("J1136+1551"), Symbol("J1257-1027PT"), Symbol("J1257-1027")]
@@ -1591,7 +1591,7 @@ end
     for rel in ("misc/mirsplit.excerpt.UVFITS",
                 "misc/05BBA01_VENUS22.LTA_LL.1FITS.excerpt.fits",
                 "misc/05BBA01_VENUS22.LTB_LL.1FITS.excerpt.fits")
-        uv = VLBI.load(VLBI.UVData, testdata(rel))
+        uv = VLBIFiles.load(VLBIFiles.UVData, testdata(rel))
         @test uv.header.object == "MULTI"
         msg = "per-row SOURCE random parameter (multi-source format)"
         @test_throws msg VLBIFiles.uvtable_wide(uv)
@@ -1602,7 +1602,7 @@ end
 
 @testitem "coherencymatrices" tags=[:external_data] setup=[TestData] begin
     using AxisKeys, StaticArrays
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))
     wt = VLBIFiles.uvtable_wide(uv)
     mat = wt.visibility[1]
     V = VLBIFiles.coherencymatrices(wt.visibility)           # column: slot computed once
@@ -1635,7 +1635,7 @@ end
 
 @testitem "faithful warnings" tags=[:external_data] setup=[TestData] begin
     using Logging
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/paper_zen.uvfits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/paper_zen.uvfits"))
     logger = Test.TestLogger()
     Logging.with_logger(logger) do
         VLBIFiles.uvtable_wide(uv)
@@ -1648,7 +1648,7 @@ end
     # prefetch! is advisory (madvise MADV_WILLNEED): it returns nothing, and the rows it was called
     # for must read back exactly as a second, never-prefetched handle on the same file reads them.
     # FITS-IDI: MmapColumn (table) + a mapview-wrapped column (FLUX)
-    uvi = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
+    uvi = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits"))
     coli = VLBIFiles.lazycolumntable(VLBIFiles.FITS(uvi.path)["UV_DATA"])
     refi = VLBIFiles.lazycolumntable(VLBIFiles.FITS(uvi.path)["UV_DATA"])
     visi, refvisi = VLBIFiles.uvtable_wide(uvi).visibility, VLBIFiles.uvtable_wide(uvi).visibility
@@ -1659,7 +1659,7 @@ end
     @test VLBIFiles.prefetch!(visi, 1:10) === nothing                   # mapped-column chain
     @test isequal(visi[1:10], refvisi[1:10])
     # UVFITS: MmapGroupColumn + DATA mapview
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/vis.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))
     colu = VLBIFiles.lazycolumntable(VLBIFiles.GroupedHDU(VLBIFiles.FITS(uv.path).fitsfile, 1))
     refu = VLBIFiles.lazycolumntable(VLBIFiles.GroupedHDU(VLBIFiles.FITS(uv.path).fitsfile, 1))
     visu, refvisu = VLBIFiles.uvtable_wide(uv).visibility, VLBIFiles.uvtable_wide(uv).visibility
@@ -1770,7 +1770,7 @@ end
 @testitem "FITS-IDI auxiliary tables" tags=[:external_data] setup=[TestData] begin
     using Dates, Unitful, UnitfulAstro, UnitfulAngles, StaticArrays
     using VLBIFiles.FITSIO: FITS
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits"))
 
     ν = band_frequencies(uv)
     @test ν ≈ [8.40549, 8.41349, 8.42149, 8.42949]u"GHz"
@@ -1851,7 +1851,7 @@ end
     using Dates, Unitful, UnitfulAngles, Statistics, StaticArrays
 
     p = testdata("vlba-difx/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.excerpt.idifits")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     imod = interferometer_model(uv)
     mc = model_comps(uv)
     @test length(imod) == 11196 && length(mc) == 11196
@@ -1905,7 +1905,7 @@ end
     using VLBIFiles.FITSIO: FITS
 
     p = testdata("vlba-difx/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.excerpt.idifits")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
 
     pc = phase_cal(uv)
     @test length(pc) == 18159
@@ -2013,7 +2013,7 @@ end
     pl, pk, pv =testdata("astrogeo/leotest+1.5us.fits"), testdata("misc/K08161.0.FITS"),
                  testdata("vsop/v050c.fits.1-8")
 
-    uv = VLBI.load(VLBI.UVData, pl)
+    uv = VLBIFiles.load(VLBIFiles.UVData, pl)
     @test uv.header.stokes == [:RR]
     imod = interferometer_model(uv)
     @test length(imod) == 12
@@ -2040,7 +2040,7 @@ end
     ts = system_temperature(uv)
     @test isempty(ts) && !hasproperty(ts, :tsys_2)
 
-    uvk = VLBI.load(VLBI.UVData, pk)
+    uvk = VLBIFiles.load(VLBIFiles.UVData, pk)
     @test length(interferometer_model(uvk)) == 4 && !hasproperty(interferometer_model(uvk), :gdelay_2)
     mck = model_comps(uvk)
     @test length(mck) == 4 && !hasproperty(mck, :clock_2)
@@ -2049,7 +2049,7 @@ end
     gck = gain_curve(uvk)
     @test isempty(gck) && !hasproperty(gck, :dpfu_2)
 
-    uvv = VLBI.load(VLBI.UVData, pv)
+    uvv = VLBIFiles.load(VLBIFiles.UVData, pv)
     @test uvv.header.stokes == [:LL]
     pc = phase_cal(uvv)
     @test length(pc) == 2
@@ -2214,7 +2214,7 @@ end
     # the published excerpt keeps this scan and every auxiliary table verbatim, so every assertion
     # below holds on it exactly as on the 5.9 GB original it was cut from
     p = testdata("vlba-difx/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.excerpt.idifits")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     # VLBA 15 GHz, 8 IFs alternating LSB/USB, 16 channels × 0.5 MHz
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
     nchan = 16
@@ -2279,7 +2279,7 @@ end
     # two difx2fits bugs DiFX 2.1 fixed — PC_FREQ written as-is, tone values conjugated, and within
     # an LSB band the two tones in reversed order.
     p = testdata("astrogeo/2011_06_28_rdv87_alt_01.excerpt.fits")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test uv.header.stokes == [:RR]
     @test map(fw -> fw.sideband, uv.freq_windows) == repeat(Int8[1, -1], 8)
 
@@ -2309,7 +2309,7 @@ end
 
     # DiFX 2.1 writes ascending, sky-convention PHASE-CAL values.
     p = testdata("vlba-difx/VLBA_BL178AL_bl178al_BIN0_SRC0_0_120712T141309.excerpt.idifits")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
     @test VLBIFiles._corrvers(uv) == "DIFX-2.1"
     nchan = 16
@@ -2379,7 +2379,7 @@ end
     # any file of this shape — can pin its sideband transform. It stays unchanged with a warning,
     # before the reader's global phase convention is applied.
     p = testdata("astrogeo/2008_05_04_bw089_03.fits")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1]
     @test VLBIFiles._corrvers(uv) === nothing
     pc = @test_warn "single tone" phase_cal(uv)
@@ -2406,7 +2406,7 @@ end
 
     # The RadioAstron branch uses the pre-2.1 transform.
     p = testdata("astrogeo/2012_04_17_raes03v_C_01.excerpt.fits")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1]
     @test VLBIFiles._corrvers(uv) == "DiFX-ra"
     @test VLBIFiles._difx_version("DiFX-ra") === nothing      # it names no release, and never will
@@ -2447,7 +2447,7 @@ end
     # Every band of this file is upper-sideband — a property of the observation setup, not of the
     # writer: no sideband transform is classified before the global reader convention is applied.
     p = testdata("astrogeo/VLBA_BD152IE_gatedie_BIN0_SRC0_0_121231T205433.excerpt.idifits")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, 1, 1, 1]
     @test VLBIFiles._corrvers(uv) == "DIFX-2.1" && VLBIFiles._difx_version("DIFX-2.1") ≥ v"2.1"
     pc = phase_cal(uv)
@@ -2487,7 +2487,7 @@ end
     # the missing-table error is the same as it ever was. Its UV_DATA LSB band is all zeros, so only
     # the metadata is worth asserting here.
     p = testdata("misc/V389B.0.excerpt.FITS")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, -1]
     @test map(fw -> fw.freq, uv.freq_windows) == Float32[1.368e9, 1.432e9]u"Hz"
     # difx2fits of that era spelled the version 'DiFX-1.5.4' — the parser must still place it
@@ -2506,7 +2506,7 @@ end
     # reference pixel is fractional (CRPIX3 = 0.75, a quarter-channel offset), there is a
     # SPACECRAFT_ORBIT extension nothing maps to, and SYSTEM_TEMPERATURE has no rows at all.
     p = testdata("astrogeo/2013_08_27_rk01ak_L_01.fits")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
 
     # REF_FREQ = 1.668 GHz, BANDFREQ = 0 for both bands, CH_WIDTH = 250 kHz, NO_CHAN = 64, and
     # SIDEBAND = [-1, +1]: channel centres are REF_FREQ + (i - 0.75)·CDELT, so the first channel of
@@ -2541,7 +2541,7 @@ end
     # GMRT GVFITS, lower sideband: CH WIDTH = -125000, TOTAL BANDWIDTH = +1.6e7, SIDEBAND = +1.
     # Reference axis from AIPS TABFQ (casacore and pyuvdata agree): step -125000 Hz.
     withfile("misc/05BBA01_VENUS22.LTA_LL.1FITS.excerpt.fits") do p
-        fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
+        fw = only(VLBIFiles.load(VLBIFiles.UVData, p).freq_windows)
         @test fw.sideband == -1
         @test fw.nchan == 128
         @test fw.width == 1.6f7u"Hz"
@@ -2553,7 +2553,7 @@ end
 
     # ...and its ascending twin from the same observation: unchanged by the sign rule.
     withfile("misc/05BBA01_VENUS22.LTB_LL.1FITS.excerpt.fits") do p
-        fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
+        fw = only(VLBIFiles.load(VLBIFiles.UVData, p).freq_windows)
         @test fw.sideband == 1
         @test fw.nchan == 128
         frq = VLBIFiles.frequencies(fw)
@@ -2565,7 +2565,7 @@ end
     # SMA MIR: CH WIDTH < 0 and TOTAL BANDWIDTH < 0 and SIDEBAND = -1. The negative total bandwidth
     # used to give a negative nchan and throw from `frequencies`.
     withfile("misc/sma_masses/Per35.SWARM.1.3mm.s1.lsb.1.151006.uvfits") do p
-        fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
+        fw = only(VLBIFiles.load(VLBIFiles.UVData, p).freq_windows)
         @test fw.sideband == -1
         @test fw.nchan == 1024
         @test fw.width == 1.664f9u"Hz"
@@ -2576,7 +2576,7 @@ end
 
     # ...and its all-positive upper-sideband twin from the same observation, the control.
     withfile("misc/sma_masses/Per35.SWARM.1.3mm.s1.usb.1.151006.uvfits") do p
-        fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
+        fw = only(VLBIFiles.load(VLBIFiles.UVData, p).freq_windows)
         @test fw.sideband == 1 && fw.nchan == 1024 && fw.width == 1.664f9u"Hz"
         frq = VLBIFiles.frequencies(fw)
         @test issorted(frq)
@@ -2584,7 +2584,7 @@ end
     end
 
     withfile("misc/sma_masses/SVS13C.sub.SWARM.lsb.s3.170127.excerpt.uvfits") do p
-        fw = only(VLBI.load(VLBI.UVData, p).freq_windows)
+        fw = only(VLBIFiles.load(VLBIFiles.UVData, p).freq_windows)
         @test fw.sideband == -1
         @test fw.nchan == 16384
         @test issorted(VLBIFiles.frequencies(fw), rev=true)
@@ -2593,7 +2593,7 @@ end
     # CARMA via casacore: CH WIDTH < 0, SIDEBAND = -1, TOTAL BANDWIDTH > 0. Already read as descending
     # before the fix -- the rule is OR, not XOR, so it must stay descending.
     withfile("misc/mirsplit.excerpt.UVFITS") do p
-        fws = VLBI.load(VLBI.UVData, p).freq_windows
+        fws = VLBIFiles.load(VLBIFiles.UVData, p).freq_windows
         @test length(fws) == 16
         @test all(fw -> fw.sideband == -1 && fw.nchan == 39, fws)
         @test all(fw -> issorted(VLBIFiles.frequencies(fw), rev=true), fws)
@@ -2611,7 +2611,7 @@ end
     # files below are real observations from the EVN archive and cover the two JIVE correlators.
     pn, pe = testdata("jive/n09q2_1_1-shortened.IDI1"), testdata("jive/ep075f_WSRT.IDI1")
     # SFXC data.
-    uv = VLBI.load(VLBI.UVData, pn)
+    uv = VLBIFiles.load(VLBIFiles.UVData, pn)
     @test uv.header.stokes == [:LL]
     @test map(fw -> fw.sideband, uv.freq_windows) == fill(Int8(1), 8)
     wt = VLBIFiles.uvtable_wide(uv)
@@ -2630,7 +2630,7 @@ end
     end
 
     # WSRT/DZB data.
-    uv = VLBI.load(VLBI.UVData, pe)
+    uv = VLBIFiles.load(VLBIFiles.UVData, pe)
     # DZB carries the sideband in the sign of CH_WIDTH and writes SIDEBAND = +1 throughout, so it is
     # the OR-rule of `read_freqs` that resolves the alternating pairs
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1, -1, 1, -1, 1]
@@ -2683,14 +2683,14 @@ end
     # TIMERANG is the same bit pattern read as Float32 (1.36e-19), REASON is blank. It is an
     # uninitialised placeholder, not a flag, and it is skipped with a warning.
     p = testdata("jive/ep075f_WSRT.IDI1")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     fl = @test_warn "blank" flags(uv)
     @test isempty(fl)
     @test propertynames(fl) == (:antenna_no, :source_rawid, :timerange, :reason)
 
     # a real flag table of the same era is untouched, and reads without any warning at all
     pb = testdata("astrogeo/2008_05_04_bw089_03.fits")
-    fl = @test_logs flags(VLBI.load(VLBI.UVData, pb))
+    fl = @test_logs flags(VLBIFiles.load(VLBIFiles.UVData, pb))
     @test length(fl) == 29
     @test sort(unique(fl.reason)) == ["Antenna off source", "Source change in progress", "Subreflector error"]
 end
@@ -2704,7 +2704,7 @@ end
     # where §3.2 makes it mandatory. Taking it from there is exact rather than a guess: on all twelve
     # FITS-IDI files at hand (difx2fits 1.5.4 through 2.9.0, the VLBA hardware correlator, DZB, SFXC,
     # e-MERLIN) every table's RDATE equals the ARRAY_GEOMETRY one, verbatim.
-    uv = VLBI.load(VLBI.UVData, testdata("pkg-data/BL146_1.fits"))
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits"))
     hdr = FITS(testdata("pkg-data/BL146_1.fits")) do f
         rdates = unique(read_header(f[i])["RDATE"] for i in 1:length(f) if haskey(read_header(f[i]), "RDATE"))
         @test rdates == ["2007-08-23"]
@@ -2718,7 +2718,7 @@ end
 
     # Fall back to ARRAY_GEOMETRY when the table omits RDATE.
     p = testdata("jive/ep075f_WSRT.IDI1")
-    uvd = VLBI.load(VLBI.UVData, p)
+    uvd = VLBIFiles.load(VLBIFiles.UVData, p)
     FITS(p) do f
         @test !haskey(read_header(f["FLAG"]), "RDATE")
         @test read_header(f["ARRAY_GEOMETRY"])["RDATE"] == "2013-05-26"
@@ -2729,48 +2729,48 @@ end
 @testitem "duplicated table names (e-MERLIN)" tags=[:external_data] setup=[TestData] begin
     # Named access must not silently select the first repeated table.
     p = testdata("misc/emerlin_multiuv.IDI1")
-    @test_throws "UV_DATA" VLBI.load(VLBI.UVData, p)
-    @test_throws "2 HDUs" VLBI.load(VLBI.UVData, p)
+    @test_throws "UV_DATA" VLBIFiles.load(VLBIFiles.UVData, p)
+    @test_throws "2 HDUs" VLBIFiles.load(VLBIFiles.UVData, p)
 end
 
 @testitem "visibility error rescaling" tags=[:external_data] setup=[TestData] begin
     using Unitful
 
-    uvtbl = VLBI.load(testdata("pkg-data/SR1_3C279_2017_101_hi_hops_netcal_StokesI.uvfits")) |> uvtable
+    uvtbl = VLBIFiles.load(testdata("pkg-data/SR1_3C279_2017_101_hi_hops_netcal_StokesI.uvfits")) |> uvtable
     filter!(r -> r.stokes ∈ (:RR, :LL), uvtbl)
 
     @test issetequal(sort(uvtbl; by=Baseline), uvtbl)
 
-    @test VLBI.find_errmul(VLBI.ConsecutiveDifferencesStandard(), uvtbl) ≈ 0.6789 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.ConsecutiveDifferencesStandard(2u"minute"), uvtbl) ≈ 0.6789 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.ConsecutiveDifferencesStandard(2u"minute", rayleigh_q=0.2), uvtbl) ≈ 0.605 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.CoherentAverageScatter(), uvtbl) ≈ 0.7293 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.CoherentAverageScatter(2u"minute"), uvtbl) ≈ 0.7260 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.CoherentAverageScatter(2u"minute", min_cnt_avg=5), uvtbl) ≈ 0.7275 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.CoherentAverageScatter(0.7u"minute", min_cnt_avg=5), uvtbl) ≈ 0.6855 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.ClosurePhaseConsecutive(), uvtbl) ≈ 0.6856 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.ErrMulSame(VLBI.ConsecutiveDifferencesStandard(), VLBI.ConsecutiveDifferencesStandard(2u"minute"), rtol=0.2), uvtbl) ≈ 0.6789 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.ErrMulSame(VLBI.ConsecutiveDifferencesStandard(), VLBI.CoherentAverageScatter(), rtol=0.2), uvtbl) ≈ 0.7042 rtol=1e-3
-    @test_throws "don't agree" VLBI.find_errmul(VLBI.ErrMulSame(VLBI.ConsecutiveDifferencesStandard(), VLBI.CoherentAverageScatter(), rtol=0.05), uvtbl)
-    @test length(VLBI.rescale_visibility_errors(VLBI.ConsecutiveDifferencesStandard(), uvtbl)) == length(uvtbl)
+    @test VLBIData.find_errmul(VLBIData.ConsecutiveDifferencesStandard(), uvtbl) ≈ 0.6789 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.ConsecutiveDifferencesStandard(2u"minute"), uvtbl) ≈ 0.6789 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.ConsecutiveDifferencesStandard(2u"minute", rayleigh_q=0.2), uvtbl) ≈ 0.605 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.CoherentAverageScatter(), uvtbl) ≈ 0.7293 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.CoherentAverageScatter(2u"minute"), uvtbl) ≈ 0.7260 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.CoherentAverageScatter(2u"minute", min_cnt_avg=5), uvtbl) ≈ 0.7275 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.CoherentAverageScatter(0.7u"minute", min_cnt_avg=5), uvtbl) ≈ 0.6855 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.ClosurePhaseConsecutive(), uvtbl) ≈ 0.6856 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.ErrMulSame(VLBIData.ConsecutiveDifferencesStandard(), VLBIData.ConsecutiveDifferencesStandard(2u"minute"), rtol=0.2), uvtbl) ≈ 0.6789 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.ErrMulSame(VLBIData.ConsecutiveDifferencesStandard(), VLBIData.CoherentAverageScatter(), rtol=0.2), uvtbl) ≈ 0.7042 rtol=1e-3
+    @test_throws "don't agree" VLBIData.find_errmul(VLBIData.ErrMulSame(VLBIData.ConsecutiveDifferencesStandard(), VLBIData.CoherentAverageScatter(), rtol=0.05), uvtbl)
+    @test length(VLBIData.rescale_visibility_errors(VLBIData.ConsecutiveDifferencesStandard(), uvtbl)) == length(uvtbl)
 
-    uvtbl = VLBI.load(testdata("pkg-data/vis_multichan.vis")) |> uvtable
+    uvtbl = VLBIFiles.load(testdata("pkg-data/vis_multichan.vis")) |> uvtable
     filter!(r -> r.stokes ∈ (:RR, :LL), uvtbl)
-    @test VLBI.find_errmul(VLBI.ConsecutiveDifferencesStandard(), uvtbl) ≈ 0.4298 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.CoherentAverageScatter(), uvtbl) ≈ 0.4306 rtol=1e-3
-    @test VLBI.find_errmul(VLBI.CrossFrequencyScatter(), uvtbl) ≈ 0.4804 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.ConsecutiveDifferencesStandard(), uvtbl) ≈ 0.4298 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.CoherentAverageScatter(), uvtbl) ≈ 0.4306 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.CrossFrequencyScatter(), uvtbl) ≈ 0.4804 rtol=1e-3
 
-    uvtbl = VLBI.load(testdata("pkg-data/datafile_01-01_230GHz.uvfits")) |> uvtable
+    uvtbl = VLBIFiles.load(testdata("pkg-data/datafile_01-01_230GHz.uvfits")) |> uvtable
     filter!(r -> r.stokes ∈ (:RR, :LL), uvtbl)
-    @test VLBI.find_errmul(VLBI.ConsecutiveDifferencesStandard(), uvtbl) |> isnothing
-    @test VLBI.find_errmul(VLBI.ConsecutiveDifferencesStandard(2u"minute"), uvtbl) |> isnothing
-    @test VLBI.find_errmul(VLBI.CoherentAverageScatter(), uvtbl) |> isnothing
-    @test VLBI.find_errmul(VLBI.CrossFrequencyScatter(), uvtbl) |> isnothing
-    @test VLBI.find_errmul(VLBI.ClosurePhaseConsecutive(), uvtbl) ≈ 1.104 rtol=1e-2
-    @test_throws "couldn't be estimated" VLBI.find_errmul(VLBI.ErrMulSame(VLBI.ConsecutiveDifferencesStandard(), VLBI.ConsecutiveDifferencesStandard(2u"minute"), rtol=0.2), uvtbl)
-    @test VLBI.find_errmul(VLBI.ErrMulFallback(VLBI.ConsecutiveDifferencesStandard(), VLBI.ClosurePhaseConsecutive()), uvtbl) ≈ 1.104 rtol=1e-2
-    @test VLBI.find_errmul(VLBI.ErrMulFallback(VLBI.ConsecutiveDifferencesStandard(), VLBI.CoherentAverageScatter()), uvtbl) |> isnothing
-    @test VLBI.find_errmul(1, uvtbl) == 1
+    @test VLBIData.find_errmul(VLBIData.ConsecutiveDifferencesStandard(), uvtbl) |> isnothing
+    @test VLBIData.find_errmul(VLBIData.ConsecutiveDifferencesStandard(2u"minute"), uvtbl) |> isnothing
+    @test VLBIData.find_errmul(VLBIData.CoherentAverageScatter(), uvtbl) |> isnothing
+    @test VLBIData.find_errmul(VLBIData.CrossFrequencyScatter(), uvtbl) |> isnothing
+    @test VLBIData.find_errmul(VLBIData.ClosurePhaseConsecutive(), uvtbl) ≈ 1.104 rtol=1e-2
+    @test_throws "couldn't be estimated" VLBIData.find_errmul(VLBIData.ErrMulSame(VLBIData.ConsecutiveDifferencesStandard(), VLBIData.ConsecutiveDifferencesStandard(2u"minute"), rtol=0.2), uvtbl)
+    @test VLBIData.find_errmul(VLBIData.ErrMulFallback(VLBIData.ConsecutiveDifferencesStandard(), VLBIData.ClosurePhaseConsecutive()), uvtbl) ≈ 1.104 rtol=1e-2
+    @test VLBIData.find_errmul(VLBIData.ErrMulFallback(VLBIData.ConsecutiveDifferencesStandard(), VLBIData.CoherentAverageScatter()), uvtbl) |> isnothing
+    @test VLBIData.find_errmul(1, uvtbl) == 1
 end
 
 @testitem "synthesize_uvtable" tags=[:external_data] setup=[TestData] begin
@@ -2779,7 +2779,7 @@ end
 
     # Real VLBA observation
     p = testdata("pkg-data/vis.fits")
-    uv = VLBI.load(VLBI.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
     antarr = only(uv.ant_arrays)
     uvtbl = uvtable(uv)
     h = FITSIO.read_header(FITSIO.FITS(p)[1])
@@ -2825,12 +2825,12 @@ end
             true
         end) begin
     using Dates, Accessors, StructArrays
-    using VLBIFiles.VLBI: GapBasedScans, add_scan_ids, scan_intervals
+    using VLBIData: GapBasedScans, add_scan_ids, scan_intervals
 
     p = joinpath(ENV["VLBIFILES_DATA"], "tracks", "BK255AQ",
                  "VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.idifits")
     isfile(p) || error("VLBIFILES_DATA=$(ENV["VLBIFILES_DATA"]) does not hold the BK255AQ raw track at $p")
-    wt = uvtable_wide(VLBI.load(VLBI.UVData, p))
+    wt = uvtable_wide(VLBIFiles.load(VLBIFiles.UVData, p))
     @test length(wt) == 1425762
     @test length(unique(wt.source)) == 40
     @test eltype(wt.source) == Symbol

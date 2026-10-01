@@ -3,19 +3,19 @@
 Reads and writes images, visibilities, and source models used in very long baseline interferometry.
 
 ```julia
-using VLBIFiles
+using VLBIFiles, AxisKeys
 
 # Automatic format detection
-data = VLBI.load("your_data_file")
+data = VLBIFiles.load("your_data_file")
 
 # Specify output type explicitly
-image = VLBI.load(KeyedArray, "image.fits")
-uvdata = VLBI.load(VLBI.UVData, "visibilities.uvf")
-model = VLBI.load(MultiComponentModel, "source.mod")
-clean_model = VLBI.load(MultiComponentModel, "clean_image.fits")
+image = VLBIFiles.load(KeyedArray, "image.fits")
+uvdata = VLBIFiles.load(VLBIFiles.UVData, "visibilities.uvf")
+model = VLBIFiles.load(MultiComponentModel, "source.mod")
+clean_model = VLBIFiles.load(MultiComponentModel, "clean_image.fits")
 
 # Convert visibilities to table format for analysis
-uv_table = VLBI.load("visibilities.uvfits") |> uvtable
+uv_table = VLBIFiles.load("visibilities.uvfits") |> uvtable
 ```
 
 Part of the [VLBIData](https://github.com/JuliaAPlavin/VLBIData.jl) ecosystem — loaded visibility data is directly compatible with VLBIData.jl operations (averaging, closures, error rescaling, polarization, and more).
