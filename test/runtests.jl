@@ -2832,7 +2832,7 @@ end
 
     @test VLBIData.find_errmul(VLBIData.ConsecutiveDifferencesStandard(), uvtbl) ≈ 0.6789 rtol=1e-3
     @test VLBIData.find_errmul(VLBIData.ConsecutiveDifferencesStandard(2u"minute"), uvtbl) ≈ 0.6789 rtol=1e-3
-    @test VLBIData.find_errmul(VLBIData.ConsecutiveDifferencesStandard(2u"minute", rayleigh_q=0.2), uvtbl) ≈ 0.605 rtol=1e-3
+    @test VLBIData.find_errmul(VLBIData.ConsecutiveDifferencesStandard(2u"minute", q=0.2), uvtbl) ≈ 0.605 rtol=1e-3
     @test VLBIData.find_errmul(VLBIData.CoherentAverageScatter(), uvtbl) ≈ 0.7293 rtol=1e-3
     @test VLBIData.find_errmul(VLBIData.CoherentAverageScatter(2u"minute"), uvtbl) ≈ 0.7260 rtol=1e-3
     @test VLBIData.find_errmul(VLBIData.CoherentAverageScatter(2u"minute", min_cnt_avg=5), uvtbl) ≈ 0.7275 rtol=1e-3
