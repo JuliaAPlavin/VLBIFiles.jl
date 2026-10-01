@@ -70,24 +70,6 @@ end
 
 
 """
-    band_frequencies(uv::UVData) -> SVector of frequencies, one per band
-
-Return `REF_FREQ + BANDFREQ` in Float64 precision. These are the reference frequencies of the
-`interferometer_model` phase-delay polynomials, not band-centre frequencies.
-"""
-function band_frequencies(uv::UVData)
-    FITS(uv.path) do fits
-        hdu = unique_hdu(fits, haskey(fits, "FREQUENCY") ? "FREQUENCY" : "AIPS FQ")
-        tbl = StructArrays.fromtable(hdu)
-        length(tbl) == 1 || error("$(length(tbl)) rows in the frequency table: multi-FREQID files not supported")
-        row = only(tbl)
-        bandfreq = @oget row[S"BANDFREQ"] row[S"IF FREQ"]
-        ref_freq = @oget frequency(uv.header) read_header(hdu)["REF_FREQ"] * u"Hz"
-        SVector{length(bandfreq)}(Float64.(bandfreq) .* u"Hz" .+ ref_freq)
-    end
-end
-
-"""
     interferometer_model(uv::UVData) -> StructArray
 
 Correlator delay and phase polynomials, one row per interval and antenna.
@@ -99,7 +81,7 @@ Columns:
 - `gdelay_1/2`: group-delay polynomial per polarization, coefficient `k` in `s/sᵏ`.
 - `grate_1/2`: its term-by-term time derivative, coefficient `k` in `(s/s)/sᵏ`.
 - `pdelay_1/2`: phase-delay polynomial, `[coefficient, band]`, coefficient `k` in `turns/sᵏ`.
-  Band `b` uses the reference frequency `band_frequencies(uv)[b]`.
+  Band `b` uses the reference frequency `frequency(uv.freq_windows[b])` (`REF_FREQ + BANDFREQ`).
 - `prate_1/2`: its time derivative, `[coefficient, band]`, in `Hz/sᵏ`.
 
 The `*_2` columns exist only when `NO_POL = 2`.

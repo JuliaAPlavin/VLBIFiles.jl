@@ -29,7 +29,7 @@ using CSV
 import SkyCoords: ICRSCoords
 
 export uvtable, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!,
-    band_frequencies, interferometer_model, model_comps, calc_table, phase_cal, system_temperature,
+    interferometer_model, model_comps, calc_table, phase_cal, system_temperature,
     gain_curve, weather, flags
 
 function prefetch! end

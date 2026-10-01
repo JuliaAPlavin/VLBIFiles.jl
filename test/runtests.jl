@@ -1862,7 +1862,7 @@ end
     using VLBIFiles.FITSIO: FITS
     uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits"))
 
-    ν = band_frequencies(uv)
+    ν = frequency.(uv.freq_windows)
     @test ν ≈ [8.40549, 8.41349, 8.42149, 8.42949]u"GHz"
 
     # Validate band count even on the all-USB fast path.
@@ -1958,7 +1958,7 @@ end
     # no polarization dependence in this correlator model
     @test imod.gdelay_1 == imod.gdelay_2 && imod.pdelay_1 == imod.pdelay_2 && mc.clock_1 == mc.clock_2
 
-    ν = ustrip.(u"Hz", band_frequencies(uv))
+    ν = ustrip.(u"Hz", frequency.(uv.freq_windows))
     @test ν == [15112.25, 15240.25, 15368.25, 15496.25] .* 1e6   # band edges (channel 1), not centres
     pderr = maximum(eachindex(imod)) do i
         maximum(b -> abs(imod.pdelay_1[i][1, b] / ν[b] - imod.gdelay_1[i][1]), eachindex(ν))
@@ -2115,7 +2115,7 @@ end
     @test eltype(imod.gdelay_1) == SVector{6,Float64} && eltype(imod.pdelay_1) == SMatrix{6,16,Float64,96}
     @test imod.gdelay_1[1][1] == -0.013831706927609379
     # the phase-delay polynomial is still the group-delay one scaled by the band frequency
-    ν = ustrip.(u"Hz", band_frequencies(uv))
+    ν = ustrip.(u"Hz", frequency.(uv.freq_windows))
     @test all(r -> all(b -> r.pdelay_1[:, b] ≈ r.gdelay_1 .* ν[b], eachindex(ν)), imod)
 
     mc = model_comps(uv)
