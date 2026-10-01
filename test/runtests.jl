@@ -486,6 +486,149 @@ end
     @test (@p clp_all group_vg((;_.freq_spec, _.stokes, _.datetime)) first map(nt)) == collect(clp_gr)
 end
 
+@testitem "UVFITS 0113-118 model phase convention" tags=[:external_data] setup=[TestData] begin
+    using AxisKeys
+
+    uv = VLBI.load(VLBI.UVData, testdata("mojave/0113-118.u.2026_01_09.uvf"))
+    table = VLBIFiles.uvtable_wide(uv)
+    model = VLBI.load(
+        MultiComponentModel,
+        testdata("mojave/0113-118.u.2026_01_09.aips-cc.fits"),
+        VLBI.CleanComponents(),
+    )
+
+    # The compact AIPS-CC table is losslessly extracted from the contemporaneous map, so its
+    # prediction is independent of the visibility sign conversion.
+    @test length(components(model)) == 876
+    @test length(table) == 4544
+    @test length(axiskeys(table.visibility[1], :freq)) == 4
+    receptors = map((:RR, :LL)) do receptor
+        only(findall(==(receptor), uv.header.stokes))
+    end
+
+    direct_ss, mirrored_ss, eligible, nonpositive_weight = let
+        direct_ss = 0.0
+        mirrored_ss = 0.0
+        eligible = 0
+        nonpositive_weight = 0
+        for (i, row) in enumerate(table), receptor in receptors, channel in axes(row.visibility, 2)
+            frequency = axiskeys(row.visibility, :freq)[channel]
+            uvw = VLBI.UV(row.uvw[1], row.uvw[2])
+            weight = row.weight[receptor, channel]
+            observed = row.visibility[receptor, channel]
+            predicted = visibility(model, VLBI.uvw_wavelengths.(uvw, frequency))
+            isfinite(weight) || error("nonfinite UVFITS weight at row $i")
+            isfinite(observed) || error("nonfinite UVFITS visibility at row $i")
+            isfinite(predicted) || error("nonfinite model prediction at row $i")
+            if weight <= 0
+                @test iszero(observed)
+                nonpositive_weight += 1
+                continue
+            end
+            direct_ss += abs2(rem(angle(observed) - angle(predicted), 2π, RoundNearest))
+            mirrored_ss += abs2(rem(angle(observed) + angle(predicted), 2π, RoundNearest))
+            eligible += 1
+        end
+        (direct_ss, mirrored_ss, eligible, nonpositive_weight)
+    end
+    @test nonpositive_weight == 8
+    @test eligible == 36_344
+    @test direct_ss < mirrored_ss
+end
+
+@testitem "FITS-IDI 3C84 model closure convention" tags=[:external_data] setup=[TestData] begin
+    using AxisKeys
+    using DataManipulation: filterview, group_vg
+
+    uv = VLBI.load(
+        VLBI.UVData,
+        testdata("vlba-difx/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.excerpt.idifits"),
+    )
+    table = VLBIFiles.uvtable_wide(uv)
+    model = VLBI.load(
+        MultiComponentModel,
+        testdata("mojave/0316+413.u.2011_12_12.aips-cc.fits"),
+        VLBI.CleanComponents(),
+    )
+
+    @test length(components(model)) == 984
+    source_rows = filterview(row -> row.source == Symbol("0316+413"), table)
+    @test length(axiskeys(source_rows.visibility[1], :freq)) == 128
+    receptors = map((:RR, :LL)) do receptor
+        only(findall(==(receptor), uv.header.stokes))
+    end
+
+    function directed_visibility(row, receptor, channel, a, b)
+        p, q = row.baseline.antennas
+        (p, q) == (a, b) && return row.visibility[receptor, channel]
+        (p, q) == (b, a) && return conj(row.visibility[receptor, channel])
+        error("baseline $((p, q)) is not requested pair $((a, b))")
+    end
+    function directed_model(model, row, channel, a, b)
+        p, q = row.baseline.antennas
+        direction = (p, q) == (a, b) ? 1 : (p, q) == (b, a) ? -1 :
+            error("baseline $((p, q)) is not requested pair $((a, b))")
+        frequency = axiskeys(row.visibility, :freq)[channel]
+        uvw = direction .* VLBI.uvw_wavelengths.(VLBI.UV(row.uvw[1], row.uvw[2]), frequency)
+        return visibility(model, uvw)
+    end
+    ordered_baseline(row, a, b) = row.baseline.antennas == (a, b) || row.baseline.antennas == (b, a)
+    row_for(rows, a, b) = only(filterview(row -> ordered_baseline(row, a, b), rows))
+    function canonical_baseline(row)
+        p, q = row.baseline.antennas
+        return isless(p, q) ? (p, q) : (q, p)
+    end
+
+    a, b, c = (:FD, :KP, :PT)
+    direct_ss, mirrored_ss, eligible, integrations, duplicates, nonpositive_weight = let
+        direct_ss = 0.0
+        mirrored_ss = 0.0
+        eligible = 0
+        integrations = 0
+        duplicates = 0
+        nonpositive_weight = 0
+        for group in group_vg(row -> (; datetime = row.datetime), source_rows)
+            rows = group
+            pairs = canonical_baseline.(rows)
+            duplicates += length(pairs) - length(unique(pairs))
+            all(pair -> any(row -> ordered_baseline(row, pair...), rows), ((a, b), (b, c), (a, c))) || continue
+            integrations += 1
+            ab, bc, ac = row_for(rows, a, b), row_for(rows, b, c), row_for(rows, a, c)
+            for receptor in receptors, channel in axes(ab.visibility, 2)
+                observed = (
+                    directed_visibility(ab, receptor, channel, a, b),
+                    directed_visibility(bc, receptor, channel, b, c),
+                    directed_visibility(ac, receptor, channel, a, c),
+                )
+                predicted = (
+                    directed_model(model, ab, channel, a, b),
+                    directed_model(model, bc, channel, b, c),
+                    directed_model(model, ac, channel, a, c),
+                )
+                weights = (ab.weight[receptor, channel], bc.weight[receptor, channel], ac.weight[receptor, channel])
+                all(isfinite, weights) || error("nonfinite FITS-IDI weight")
+                all(isfinite, observed) || error("nonfinite FITS-IDI visibility")
+                all(isfinite, predicted) || error("nonfinite model prediction")
+                if any(<=(0), weights)
+                    nonpositive_weight += 1
+                    continue
+                end
+                observed_phase = angle(observed[1] * observed[2] * conj(observed[3]))
+                predicted_phase = angle(predicted[1] * predicted[2] * conj(predicted[3]))
+                direct_ss += abs2(rem(observed_phase - predicted_phase, 2π, RoundNearest))
+                mirrored_ss += abs2(rem(observed_phase + predicted_phase, 2π, RoundNearest))
+                eligible += 1
+            end
+        end
+        (direct_ss, mirrored_ss, eligible, integrations, duplicates, nonpositive_weight)
+    end
+    @test integrations == 294
+    @test duplicates == 0
+    @test nonpositive_weight == 0
+    @test eligible == 75_264
+    @test direct_ss < mirrored_ss
+end
+
 
 @testitem "uvf average by frequency" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
@@ -617,7 +760,7 @@ end
     @test isconcretetype(eltype(t))
     @test propertynames(t) ⊇ (:datetime, :stokes, :freq_spec, :spec, :value)
     wt = VLBIFiles.uvtable_wide(uv)
-    @test wt.visibility[2](stokes=:RR, freq=axiskeys(wt.visibility[2],:freq)[1]) ≈ ComplexF32(-0.00033012778, -0.0009707548)
+    @test wt.visibility[2](stokes=:RR, freq=axiskeys(wt.visibility[2],:freq)[1]) ≈ ComplexF32(-0.00033012778, 0.0009707548)
 
     # a catalogue of 6 sources but a single one in the data: the narrow table must stay silent
     @test length(VLBIFiles.sources(uv)) == 6
@@ -673,42 +816,6 @@ end
     @test VLBIFiles.axis_vals(FITSIO.read_header(hdu), "STOKES") == -1.0:-1.0:-4.0
 
     @test uvf.header.date_obs == Date(2007, 8, 23)
-end
-
-@testitem "FITS IDI large" tags=[:external_data, :local_bigdata] begin
-    using AxisKeys
-    using VLBIFiles: FITSIO
-    using Dates
-
-    p = "/Users/aplavin/work/galactic_scatter/2005+403/data/archival/vlba/UG002/VLBA_UG002O_ug002o_BIN0_SRC0_0_180821T142741.idifits"
-    if !isfile(p)
-        @warn "FITS IDI large test file not found, skipping" p
-    else
-        uvf = VLBI.load(VLBI.UVData, p)
-        @test VLBI.load(p) isa VLBI.UVData
-
-        @test length(uvf.freq_windows) == 16
-
-        raw = VLBIFiles.lazycolumntable(FITSIO.FITS(uvf.path)["UV_DATA"])
-        @test length(raw.SOURCE) == 1455779
-        @test raw.SOURCE[1234] == 2
-        @test raw.SOURCE isa VLBIFiles.MmapColumn
-        @test named_axiskeys(raw.FLUX[1234]) == (COMPLEX = [:re, :im], STOKES = [:RR], FREQ = 2.220125e9:500000.0:2.251625e9, BAND = 1.0:1.0:16.0, RA = StepRangeLen(0.0, 0.0, 1), DEC = StepRangeLen(0.0, 0.0, 1))
-        @test named_axiskeys(raw.WEIGHT[1234]) == (STOKES = [:RR], BAND = 1.0:1.0:16.0)
-
-        fits = FITSIO.FITS(uvf)
-        hdu = fits["UV_DATA"]
-        @test VLBIFiles.axis_types(FITSIO.read_header(hdu)) == ["COMPLEX", "STOKES", "FREQ", "BAND", "RA", "DEC"]
-        @test VLBIFiles.axis_dict(FITSIO.read_header(hdu), "COMPLEX") == Dict(
-            "CDELT" => 1.0,
-            "MAXIS" => 2,
-            "CTYPE" => "COMPLEX",
-            "CRVAL" => 1.0,
-            "CRPIX" => 1.0)
-        @test VLBIFiles.axis_vals(FITSIO.read_header(hdu), "STOKES") == -1.0:-1.0:-1.0
-
-        @test uvf.header.date_obs == Date(2018, 8, 10)
-    end
 end
 
 @testitem "FITS IDI single-Stokes 16 bands (leotest)" tags=[:external_data] setup=[TestData] begin
@@ -1724,7 +1831,7 @@ end
     pc = phase_cal(uv)
     @test length(pc) == 241
     @test pc.freq_1[1] ≈ [8.406 8.414 8.422 8.430; 8.412 8.420 8.428 8.436]u"GHz"   # [tone, band]
-    @test pc.cable_cal[1] ≈ 2.0622005462646485e-11u"s"  rtol=1e-6
+    @test pc.cable_cal[1] ≈ -2.0622005462646485e-11u"s"  rtol=1e-6
     @test eltype(pc.pcal_1) == SMatrix{2,4,ComplexF32,8}
     # All-USB tones bypass writer classification.
     @test VLBIFiles._corrvers(uv) === nothing
@@ -1734,7 +1841,7 @@ end
         fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
         @test all((1, 2, 100, 241)) do k
             ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 4) &&
-                pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4))
+                pc.pcal_1[k] == conj.(complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4)))
         end
     end
 
@@ -1829,7 +1936,7 @@ end
     @test allequal(pc.freq_1) && pc.freq_1 == pc.freq_2
     @test pc.freq_1[1] ≈ [15129 15257 15385 15513; 15224 15352 15480 15608]u"MHz"
     @test pc.freq_1[1][:, 1] .+ (0:3)' .* 128u"MHz" ≈ pc.freq_1[1]
-    @test pc.pcal_1[1][1, 1] === -0.0025232236f0 - 0.00016750582f0im
+    @test pc.pcal_1[1][1, 1] === -0.0025232236f0 + 0.00016750582f0im
     # All-USB tones bypass writer classification.
     @test all(fw -> fw.sideband == 1, uv.freq_windows)
     @test VLBIFiles._corrvers(uv) == "DIFX-2.9.0" && VLBIFiles._difx_version("DIFX-2.9.0") ≥ v"2.1"
@@ -1839,11 +1946,11 @@ end
         fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
         @test all((1, 2, 5000, length(pc))) do k
             ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 4) &&
-                pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4))
+                pc.pcal_1[k] == conj.(complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4)))
         end
     end
     # CABLE_CAL is sampled once per scan; difx2fits NaNs the last record of each scan
-    @test pc.cable_cal[1] ≈ 1.3554585e-9u"s"  rtol=1e-6
+    @test pc.cable_cal[1] ≈ -1.3554585e-9u"s"  rtol=1e-6
     @test eltype(pc.cable_cal) === typeof(1.0u"s")
     @test count(isnan, pc.cable_cal) == 3298
     @test !any(isinf, pc.cable_cal)
@@ -1982,13 +2089,13 @@ end
     @test all(fw -> fw.sideband == 1, uvv.freq_windows)
     @test VLBIFiles._lsb_bands(uvv, 2) === nothing
     @test pc.freq_1[1] ≈ [4.801 4.817; 4.813 4.829; 4.802 4.818]u"GHz"
-    @test pc.cable_cal[1] ≈ 7.42640869140625e-10u"s"
+    @test pc.cable_cal[1] ≈ -7.42640869140625e-10u"s"
     FITS(pv) do f
         hdu = f["PHASE-CAL"]
         fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
         @test all((1, 2)) do k
             ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 3, 2) &&
-                pc.pcal_1[k] == complex.(reshape(re[:, k], 3, 2), reshape(im[:, k], 3, 2))
+                pc.pcal_1[k] == conj.(complex.(reshape(re[:, k], 3, 2), reshape(im[:, k], 3, 2)))
         end
     end
 
@@ -2154,8 +2261,8 @@ end
         acc = sum(v -> sum(j -> conj(v[ks[j]]) * v[ks[j + 1]], 1:nchan-1), vis)
         angle(acc) / (2π * ustrip(u"Hz", freqs[ks[2]] - freqs[ks[1]])) * 1e9
     end
-    @test delays ≈ [90.411451, 82.163855, 89.645493, 99.047372,
-                    107.896441, 105.698923, 106.339585, 93.010869] rtol=1e-6
+    @test delays ≈ [-90.411451, -82.163855, -89.645493, -99.047372,
+                    -107.896441, -105.698923, -106.339585, -93.010869] rtol=1e-6
 
     # the tone phasors are on the same convention: a station's instrumental phase wander is common
     # to its whole comb, so the per-IF tone phases of one station correlate POSITIVELY across
@@ -2176,8 +2283,8 @@ end
         @test all((1, 2, 9000, length(pc))) do k
             raw = complex.(reshape(re[:, k], 2, 8), reshape(im[:, k], 2, 8))
             ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 8) &&            # PC_FREQ verbatim
-                pc.pcal_1[k][:, 2:2:8] == raw[:, 2:2:8] &&                        # USB bands verbatim
-                pc.pcal_1[k][:, 1:2:7] == conj.(raw[[2, 1], 1:2:7])               # LSB conj + reversed
+                pc.pcal_1[k][:, 2:2:8] == conj.(raw[:, 2:2:8]) &&                  # USB bands conjugated
+                pc.pcal_1[k][:, 1:2:7] == raw[[2, 1], 1:2:7]                      # LSB reversed
         end
     end
     ks = findall(==(1), pc.antenna_no)
@@ -2211,7 +2318,7 @@ end
         fq, re, im = read(hdu, "PC_FREQ_1"), read(hdu, "PC_REAL_1"), read(hdu, "PC_IMAG_1")
         @test all((1, 2, 9000, length(pc))) do k
             ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 8) &&
-                pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 8), reshape(im[:, k], 2, 8))
+                pc.pcal_1[k] == conj.(complex.(reshape(re[:, k], 2, 8), reshape(im[:, k], 2, 8)))
         end
     end
 
@@ -2235,7 +2342,7 @@ end
     @test count(>(0), same) == 105
 
     @test VLBIFiles._sideband_imsign(uv.freq_windows) ==
-          repeat(Int8[-1, 1], inner=nchan, outer=4)
+          repeat(Int8[1, -1], inner=nchan, outer=4)
     wt = VLBIFiles.uvtable_wide(uv)
     # 0923+392 (4C 39.25), the strongest scan of the session, baseline FD–LA, RR
     t1, t2 = DateTime("2012-06-25T23:31:14"), DateTime("2012-06-25T23:36:00")
@@ -2251,8 +2358,8 @@ end
                            1:nchan-1), ix)
         angle(acc) / (2π * ustrip(u"Hz", freqs[ks[2]] - freqs[ks[1]])) * 1e9
     end
-    @test delays ≈ [-79.619572, -78.866719, -51.149076, -37.913325,
-                    -51.221363, -53.588028, -57.373987, -55.877773] rtol=1e-6
+    @test delays ≈ [79.619572, 78.866719, 51.149076, 37.913325,
+                    51.221363, 53.588028, 57.373987, 55.877773] rtol=1e-6
 end
 
 @testitem "PHASE-CAL single-tone lower-sideband bands (bw089)" tags=[:external_data] setup=[TestData] begin
@@ -2262,8 +2369,8 @@ end
     # VLBA hardware correlator (FXCORVER 4.22, no CORRVERS card) with lower-sideband bands and a
     # PHASE-CAL table of ONE tone per band. With one tone there is no tone order to read, so AIPS
     # PCCOR's descending-PC_FREQ detector can physically never fire and nothing in the file — nor in
-    # any file of this shape — can pin the phase sense. The values are returned as they are on disk,
-    # with a warning saying so, instead of the version error a one-tone file could never answer.
+    # any file of this shape — can pin its sideband transform. It stays unchanged with a warning,
+    # before the reader's global phase convention is applied.
     p = testdata("astrogeo/2008_05_04_bw089_03.fits")
     uv = VLBI.load(VLBI.UVData, p)
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[-1, 1, -1, 1]
@@ -2280,8 +2387,8 @@ end
         @test all(1:length(pc)) do k         # every value verbatim, LSB bands included
             ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 1, 4) &&
                 ustrip.(u"Hz", pc.freq_2[k]) == reshape(fq2[:, k], 1, 4) &&
-                pc.pcal_1[k] == complex.(reshape(re[:, k], 1, 4), reshape(im[:, k], 1, 4)) &&
-                pc.pcal_2[k] == complex.(reshape(re2[:, k], 1, 4), reshape(im2[:, k], 1, 4))
+                pc.pcal_1[k] == conj.(complex.(reshape(re[:, k], 1, 4), reshape(im[:, k], 1, 4))) &&
+                pc.pcal_2[k] == conj.(complex.(reshape(re2[:, k], 1, 4), reshape(im2[:, k], 1, 4)))
         end
     end
 end
@@ -2309,8 +2416,8 @@ end
         @test all((1, 2, 200, length(pc))) do k
             raw = complex.(reshape(re[:, k], 2, 2), reshape(im[:, k], 2, 2))
             ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 2) &&   # PC_FREQ verbatim
-                pc.pcal_1[k][:, 2] == raw[:, 2] &&                       # the USB band verbatim
-                pc.pcal_1[k][:, 1] == conj.(raw[[2, 1], 1])              # LSB conj + reversed
+                pc.pcal_1[k][:, 2] == conj.(raw[:, 2]) &&                 # USB band conjugated
+                pc.pcal_1[k][:, 1] == raw[[2, 1], 1]                      # LSB reversed
         end
     end
 
@@ -2331,8 +2438,7 @@ end
     using VLBIFiles.FITSIO: FITS
 
     # Every band of this file is upper-sideband — a property of the observation setup, not of the
-    # writer: nothing is classified, nothing moves, both polarizations come off disk exactly as they
-    # are stored.
+    # writer: no sideband transform is classified before the global reader convention is applied.
     p = testdata("astrogeo/VLBA_BD152IE_gatedie_BIN0_SRC0_0_121231T205433.excerpt.idifits")
     uv = VLBI.load(VLBI.UVData, p)
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, 1, 1, 1]
@@ -2350,8 +2456,8 @@ end
         @test all((1, 2, 300, length(pc))) do k
             ustrip.(u"Hz", pc.freq_1[k]) == reshape(fq[:, k], 2, 4) &&
                 ustrip.(u"Hz", pc.freq_2[k]) == reshape(fq2[:, k], 2, 4) &&
-                pc.pcal_1[k] == complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4)) &&
-                pc.pcal_2[k] == complex.(reshape(re2[:, k], 2, 4), reshape(im2[:, k], 2, 4))
+                pc.pcal_1[k] == conj.(complex.(reshape(re[:, k], 2, 4), reshape(im[:, k], 2, 4))) &&
+                pc.pcal_2[k] == conj.(complex.(reshape(re2[:, k], 2, 4), reshape(im2[:, k], 2, 4)))
         end
     end
 

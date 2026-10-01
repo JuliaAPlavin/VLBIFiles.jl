@@ -200,6 +200,8 @@ Columns:
 The `*_2` columns exist only when `NO_POL = 2`. Cable delay adds to tone delay:
 `τ_corrected = τ_tone + cable_cal`.
 
+Tone phases and cable delay follow the visibility convention.
+
 Lower-sideband tones are converted to ascending sky-frequency order. Ambiguous writer conventions,
 NaN-padded transforms, and multi-FREQID files are rejected.
 
@@ -229,9 +231,9 @@ function phase_cal(uv::UVData)
         antenna_no = Int.(tbl.ANTENNA_NO),
         freq_1 = map(m -> _tonefreqs_to_sky(m, ops_1), freq_1) .* u"Hz",
         (npol == 2 ? (; freq_2 = map(m -> _tonefreqs_to_sky(m, ops_2), freq_2) .* u"Hz") : (;))...,
-        pcal_1 = tonevals(tbl.PC_REAL_1, tbl.PC_IMAG_1, ops_1),
-        (npol == 2 ? (; pcal_2 = tonevals(tbl.PC_REAL_2, tbl.PC_IMAG_2, ops_2)) : (;))...,
-        cable_cal = tbl.CABLE_CAL .* u"s",
+        pcal_1 = conj.(tonevals(tbl.PC_REAL_1, tbl.PC_IMAG_1, ops_1)),
+        (npol == 2 ? (; pcal_2 = conj.(tonevals(tbl.PC_REAL_2, tbl.PC_IMAG_2, ops_2))) : (;))...,
+        cable_cal = -tbl.CABLE_CAL .* u"s",
     ))
 end
 

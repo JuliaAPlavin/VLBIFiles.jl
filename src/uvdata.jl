@@ -329,13 +329,11 @@ frequency per channel, the bands concatenated in `uv.freq_windows` order.
 
 The `freq` axis is **not sorted**: channels keep the order they have in the file, so within a
 lower-sideband band the frequencies DESCEND (that band is written as a baseband spectrum), making the
-axis non-monotonic across a mixed-sideband file. The values are put on the same sky convention by
-conjugating those channels — see `_sideband_imsign`, which also explains why UVFITS files get no
-conjugation at all.
+axis non-monotonic across a mixed-sideband file. FITS-IDI values use
+`V = ∫ I(x)e^{+2πiu·x}` through `_sideband_imsign`; UVFITS files remain unchanged.
 
 This differs from AIPS FITLD, which instead reverses the channels of a lower-sideband band so that
-every frequency axis ascends. The (freq, value) pairs are the same as AIPS's either way; only their
-order within such a band differs, so a consumer that needs monotone frequencies sorts by `freq`.
+every frequency axis ascends. A consumer that needs monotone frequencies sorts by `freq`.
 """
 function uvtable_wide(uv::UVData)
     FITS(uv.path) do fits
@@ -407,11 +405,11 @@ _viscell(nd, nc, ns, nt, frq, imsign) =
 """
     _sideband_imsign(freq_windows) -> a per-channel vector of ±1
 
-Return `-1` for lower-sideband channels and `+1` otherwise. Applying this to the imaginary part
-converts FITS-IDI baseband spectra to the sky-frequency convention without reordering channels.
+Return `+1` for lower-sideband channels and `-1` otherwise. Applying this to the imaginary part
+puts FITS-IDI visibilities on the package Fourier convention without reordering channels.
 """
 _sideband_imsign(freq_windows) =
-    flatmap(fw -> fill(fw.sideband < 0 ? Int8(-1) : Int8(1), fw.nchan), freq_windows)
+    flatmap(fw -> fill(fw.sideband < 0 ? Int8(1) : Int8(-1), fw.nchan), freq_windows)
 
 function _widetable_fitsidi(uv, fits)
     length(unique(fw.freqid for fw in uv.freq_windows)) == 1 || error("multi-FREQID files not supported")
