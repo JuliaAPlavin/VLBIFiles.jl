@@ -344,10 +344,10 @@ end
     @test antarr.name == "VLBA"
     @test map(a -> a.name, antarr.antennas) |> collect == [:BR, :FD, :HN, :KP, :LA, :MK, :NL, :OV, :PT, :SC]
 
-    @test frequency(uv.freq_windows[1]) == 1.5329521664e10u"Hz"
+    @test frequency(uv.freq_windows[1]) == 1.532952125e10u"Hz"
     @test frequency(uv.freq_windows[1], VLBIFiles.Interval) ==
-          VLBIFiles.Interval(1.5325521664e10u"Hz", 1.5333521664e10u"Hz")
-    @test VLBIFiles.frequencies(uv.freq_windows[1]) == (1.5329521664e10:8.0e6:1.5329521664e10)u"Hz"
+          VLBIFiles.Interval(1.532552125e10u"Hz", 1.533352125e10u"Hz")
+    @test VLBIFiles.frequencies(uv.freq_windows[1]) == (1.532952125e10:8.0e6:1.532952125e10)u"Hz"
 
     tbl_raw = uvtable(uv)
     @test length(tbl_raw) == 160560
@@ -358,14 +358,14 @@ end
     @test tbl[12345] == (
         datetime = DateTime("2010-12-24T08:06:25"),
         stokes = :RR,
-        freq_spec = VLBIFiles.FrequencyWindow(1, 6, 1.5369459f10u"Hz", 8.0f6u"Hz", 1, 1, 1.0f0),
+        freq_spec = VLBIFiles.FrequencyWindow(1, 6, 1.536945875e10u"Hz", 8.0e6u"Hz", 1, 1, 1.0),
         spec = VisSpec(Baseline((:FD, :PT)),
-                            UV([4.281549937756446e6, -2.8311576823461674e7])),
+                            UV([4.281549955028108e6, -2.8311576937669847e7])),
         value = (0.48758677f0 - 0.09014242f0im) ±ᵤ 0.040410895f0
     )
     @test antenna_names(tbl[12345]) == (:FD, :PT)
     @test Baseline(tbl[12345]) == Baseline((:FD, :PT))
-    @test UV(tbl[12345]) == UV(4.281549937756446e6, -2.8311576823461674e7)
+    @test UV(tbl[12345]) == UV(4.281549955028108e6, -2.8311576937669847e7)
     @test visibility(tbl[12345]) == (0.48758677f0 - 0.09014242f0im) ±ᵤ 0.040410895f0
 end
 
@@ -681,14 +681,14 @@ end
 
     uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis_multichan.vis"))
     @test length(uv.freq_windows) == 8
-    @test VLBIFiles.frequencies(uv.freq_windows[1]) == (4.600990208e9:500000.0:4.608490208e9)u"Hz"
+    @test VLBIFiles.frequencies(uv.freq_windows[1]) == (4.60099e9:500000.0:4.60849e9)u"Hz"
     df = uvtable(uv)
     target = (
         datetime = DateTime("1996-06-05T19:16:45.001"),
         stokes = :LL,
-        freq_spec = VLBIFiles.FrequencyWindow(1, 3, 4.84099f9u"Hz", 8.0f6u"Hz", 16, 1, 1.0f0),
+        freq_spec = VLBIFiles.FrequencyWindow(1, 3, 4.84099e9u"Hz", 8.0e6u"Hz", 16, 1, 1.0),
         spec = VisSpec(Baseline((:HN, :LA)),
-                            UV([3.623792411443742e7, 1.2842683219852392e7])),
+                            UV([3.623792255862888e7, 1.2842682668475436e7])),
         value = (-0.21484283f0 - 0.35979474f0im) ±ᵤ (1/√3.0233376f0)
     )
     res = filter(r -> Baseline(r) == Baseline((:HN, :LA)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
@@ -710,9 +710,9 @@ end
     target = (
         datetime = Dates.DateTime("2017-04-10T00:58:45.005"), 
         stokes = :RR, 
-        freq_spec = VLBIFiles.FrequencyWindow(1, 1, 2.270707f11u"Hz", 1.856f9u"Hz", 1, 1, 1.0f0),
+        freq_spec = VLBIFiles.FrequencyWindow(1, 1, 2.27070703125e11u"Hz", 1.856e9u"Hz", 1, 1, 1.0),
         spec = VisSpec(Baseline((:AP, :AZ)),
-                            UV([2.964820640761316e9, -4.493946083062656e9])),
+                            UV([2.9648206076100574e9, -4.493946032813421e9])),
         value = (0.5662228f0 + 0.014944182f0im) ±ᵤ (1/√117.818825f0)
     )
     res = filter(r -> Baseline(r) == Baseline((:AP, :AZ)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
@@ -736,9 +736,9 @@ end
     target = (
         datetime = Dates.DateTime("2017-04-11T02:14:55"), 
         stokes = :RR, 
-        freq_spec = VLBIFiles.FrequencyWindow(1, 1, 2.290707f11u"Hz", 1.856f9u"Hz", 1, 1, 1.0f0),
+        freq_spec = VLBIFiles.FrequencyWindow(1, 1, 2.29070703125e11u"Hz", 1.856e9u"Hz", 1, 1, 1.0),
         spec = VisSpec(Baseline((:AA, :AP)),
-                            UV([684342.8696082007, -1.8617381900120513e6])),
+                            UV([684342.8773188724, -1.861738210988747e6])),
         value = (-1.1796279f0 - 7.8919725f0im) ±ᵤ (1/√40441.19f0)
     )
     res = filter(r -> Baseline(r) == Baseline((:AA, :AP)) && r.datetime == target.datetime && r.freq_spec == target.freq_spec && r.stokes == target.stokes, df)[1]
@@ -2715,8 +2715,7 @@ end
         fq = f["FREQUENCY"]
         bandfreq, ch_width = vec(read(fq, "BANDFREQ")), vec(read(fq, "CH_WIDTH"))
         frq = [fh["REF_FREQ"] + bandfreq[b] + (k - 1) * ch_width[b] for b in 1:8 for k in 1:16]
-        # band frequencies are carried as Float32 (~4 kHz at 43 GHz), hence a tolerance in channels
-        @test maximum(abs, ustrip.(u"Hz", axiskeys(wt.visibility[1], :freq)) .- frq) < 0.01 * ch_width[1]
+        @test ustrip.(u"Hz", axiskeys(wt.visibility[1], :freq)) == frq
     end
 
     # WSRT/DZB data.

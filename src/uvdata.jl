@@ -15,17 +15,17 @@ uvw_wavelengths(uvw::Unitful.Length, freq::Unitful.Frequency) = NoUnits(uvw / (u
 Base.@kwdef struct FrequencyWindow
     freqid::Int
     ix::Int
-    freq::typeof(1f0u"Hz")
-    width::typeof(1f0u"Hz")
+    freq::typeof(1.0u"Hz")
+    width::typeof(1.0u"Hz")
     nchan::Int16
     sideband::Int8
-    crpix::Float32 = 1f0
+    crpix::Float64 = 1.0
 end
 
 "FITS reference (`:reference`) or mean channel-center (`:average`) frequency of `fw`."
 function frequency(fw::FrequencyWindow, kind::Symbol=:reference)
     if kind === :reference
-        Float64(fw.freq)
+        fw.freq
     elseif kind === :average
         mean(frequencies(fw))
     else
@@ -36,7 +36,7 @@ end
 "Closed spectral interval from the outer channel edges of `fw`."
 function frequency(fw::FrequencyWindow, ::Type{Interval})
     @assert fw.nchan > 0
-    cdelt = fw.sideband * Float64(fw.width) / fw.nchan
+    cdelt = fw.sideband * fw.width / fw.nchan
     lo = frequency(fw) + cdelt * (1 - fw.crpix) - cdelt / 2
     hi = frequency(fw) + cdelt * (fw.nchan - fw.crpix) + cdelt / 2
     return min(lo, hi) .. max(lo, hi)
@@ -48,8 +48,8 @@ frequency(freq::AbstractVector{<:FrequencyWindow}, ::Type{Interval}) =
 "Channel-center sky frequencies of `fw`, in file order."
 function frequencies(fw::FrequencyWindow)
     @assert fw.nchan > 0
-    cdelt = fw.sideband * Float64(fw.width) / fw.nchan
-    return Float64(fw.freq) .+ ((1:fw.nchan) .- fw.crpix) .* cdelt
+    cdelt = fw.sideband * fw.width / fw.nchan
+    return fw.freq .+ ((1:fw.nchan) .- fw.crpix) .* cdelt
 end
 
 frequencies(fws::AbstractVector{<:FrequencyWindow}) = flatmap(frequencies, fws)
@@ -80,7 +80,7 @@ VLBIData._aggfreq(freq_specs::AbstractVector{<:FrequencyWindow}) = FrequencyWind
     (@p freq_specs map(_.width) sum),
     1,
     (@p freq_specs map(_.sideband) uniqueonly),
-    1f0,
+    1.0,
 )
 
 Base.@kwdef struct UVHeader
@@ -145,7 +145,7 @@ function VLBIData.Antenna(hdu_row::NamedTuple)
 end
 Base.@kwdef struct AntArray
     name::String
-    freq::typeof(1f0u"Hz")
+    freq::typeof(1.0u"Hz")
     antennas::Dictionary{Int, Antenna}
     array_xyz::SVector{3, Float64} = SVector(NaN, NaN, NaN)
 end
@@ -502,11 +502,11 @@ function load(::Type{UVData}, path)
             [FrequencyWindow(;
                 freqid=1,
                 ix=1,
-                freq=Float32(fd["CRVAL"]) * u"Hz",
-                width=Float32(nchan * abs(cdelt)) * u"Hz",
+                freq=fd["CRVAL"] * u"Hz",
+                width=nchan * abs(cdelt) * u"Hz",
                 nchan=Int16(nchan),
                 sideband=Int8(sign(cdelt)),
-                crpix=Float32(freq_crpix),
+                crpix=freq_crpix,
             )]
         end
 
