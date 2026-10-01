@@ -2598,8 +2598,9 @@ end
     # End-to-end conjugation check, the statistic of the DZB verdict: a station delay is one
     # physical quantity, so the per-band delay of an LSB band must agree in sign with that of its
     # USB partner. Computed from what VLBIFiles returns -- its channel frequencies (which descend
-    # within an LSB band) and its `_sideband_imsign` conjugation. Without the conjugation every LSB
-    # delay comes out negated, i.e. the agreement below becomes its own complement (7 %).
+    # within an LSB band) and its per-sideband `_sideband_imsign` (conjugating USB channels). Without
+    # the relative sign between sidebands, LSB and USB delays disagree in sign, i.e. the agreement
+    # below becomes its own complement (7 %).
     sb = map(fw -> fw.sideband, uv.freq_windows)
     tl, tu, cohs = Float64[], Float64[], Float64[]
     for bl in unique(wt.baseline)
