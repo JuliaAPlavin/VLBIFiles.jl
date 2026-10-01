@@ -1708,21 +1708,21 @@ end
         ["COMPLEX", "STOKES", "FREQ"], p)
 end
 
-@testitem "UVW TUNIT (unit)" begin
+@testitem "FITS-IDI seconds TUNIT (unit)" begin
     using VLBIFiles.FITSIO: FITSHeader
 
     # one UVW column with the given TUNIT card; `nothing` writes no card at all
     hdr(unit) = FITSHeader(["TFIELDS", "TTYPE1", (unit === nothing ? () : ("TUNIT1",))...],
                            Any[1, "UU", (unit === nothing ? () : (unit,))...],
                            fill("", unit === nothing ? 2 : 3))
-    ok(unit) = VLBIFiles._assert_uvw_seconds(hdr(unit), (:UU,)) === nothing
+    ok(unit) = VLBIFiles._assert_seconds(hdr(unit), (:UU,)) === nothing
 
     # 'SECONDS' is what every real-observation file writes, and the case it is written in is not a
     # unit: Obit's ASDM→FITS-IDI converter writes 'seconds' for the very same light-travel seconds
     @test ok("SECONDS")
     @test ok("seconds")
     @test ok("Seconds")
-    @test ok("SEC") && ok("sec") && ok("s") && ok("S")
+    @test ok("SECOND") && ok("second") && ok("SEC") && ok("sec") && ok("s") && ok("S")
     @test ok("SECONDS ") && ok("  seconds")     # TUNIT is a padded FITS string
     # an all-blank card carries no unit, exactly like the absent card older files have
     @test ok("        ")
@@ -1730,18 +1730,92 @@ end
     @test ok(nothing)
 
     # a genuinely different unit is still a hard error: UVW are decoded as seconds downstream
-    @test_throws "TUNIT=METERS" VLBIFiles._assert_uvw_seconds(hdr("METERS"), (:UU,))
-    @test_throws "SECONDS, S, SEC" VLBIFiles._assert_uvw_seconds(hdr("METERS"), (:UU,))
-    @test_throws "TUNIT=M" VLBIFiles._assert_uvw_seconds(hdr("M"), (:UU,))
-    @test_throws "TUNIT=lambda" VLBIFiles._assert_uvw_seconds(hdr("lambda"), (:UU,))
+    @test_throws "TUNIT=METERS" VLBIFiles._assert_seconds(hdr("METERS"), (:UU,))
+    @test_throws "SECONDS, SECOND, S, SEC" VLBIFiles._assert_seconds(hdr("METERS"), (:UU,))
+    @test_throws "TUNIT=M" VLBIFiles._assert_seconds(hdr("M"), (:UU,))
+    @test_throws "TUNIT=lambda" VLBIFiles._assert_seconds(hdr("lambda"), (:UU,))
 
     # every UVW column is checked, not just the first
     h3 = FITSHeader(["TFIELDS", "TTYPE1", "TUNIT1", "TTYPE2", "TUNIT2", "TTYPE3", "TUNIT3"],
                     Any[3, "UU", "seconds", "VV", "SECONDS", "WW", "        "], fill("", 7))
-    @test VLBIFiles._assert_uvw_seconds(h3, (:UU, :VV, :WW)) === nothing
+    @test VLBIFiles._assert_seconds(h3, (:UU, :VV, :WW)) === nothing
     h3m = FITSHeader(["TFIELDS", "TTYPE1", "TUNIT1", "TTYPE2", "TUNIT2", "TTYPE3", "TUNIT3"],
                      Any[3, "UU", "seconds", "VV", "METERS", "WW", "seconds"], fill("", 7))
-    @test_throws "column VV has TUNIT=METERS" VLBIFiles._assert_uvw_seconds(h3m, (:UU, :VV, :WW))
+    @test_throws "column VV has TUNIT=METERS" VLBIFiles._assert_seconds(h3m, (:UU, :VV, :WW))
+
+    # INTTIM is optional; when present it follows the same absent/blank/seconds rule as UVW.
+    @test VLBIFiles._assert_seconds(hdr("SECONDS"), (:UU,)) === nothing
+    for unit in (nothing, "", " ", "SECONDS", "SECOND", "SEC", "S")
+        h = FITSHeader(["TFIELDS", "TTYPE1", "TUNIT1", "TTYPE2",
+                        (unit === nothing ? () : ("TUNIT2",))...],
+                       Any[2, "UU", "SECONDS", "INTTIM",
+                           (unit === nothing ? () : (unit,))...],
+                       fill("", unit === nothing ? 4 : 5))
+        @test VLBIFiles._assert_seconds(h, (:UU, :INTTIM)) === nothing
+    end
+    hday = FITSHeader(["TFIELDS", "TTYPE1", "TUNIT1", "TTYPE2", "TUNIT2"],
+                      Any[2, "UU", "SECONDS", "INTTIM", "DAYS"], fill("", 5))
+    @test_throws "column INTTIM has TUNIT=DAYS" VLBIFiles._assert_seconds(hday, (:UU, :INTTIM))
+end
+
+@testitem "FITS-IDI INTTIM TUNIT reader" tags=[:external_data] setup=[TestData] begin
+    using Unitful
+    using VLBIFiles: FITSIO
+    using VLBIFiles.FITSIO: FITS, read_header, write_key, fits_movabs_hdu, fits_assert_ok
+
+    path = testdata("vlba-difx",
+        "VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.excerpt.idifits")
+    function tunit_key(path)
+        FITS(path) do fits
+            header = read_header(fits["UV_DATA"])
+            j = only(i for i in 1:header["TFIELDS"] if strip(header["TTYPE$i"]) == "INTTIM")
+            "TUNIT$j"
+        end
+    end
+    function with_tunit(f, path, value)
+        mktempdir() do dir
+            copy = joinpath(dir, basename(path))
+            cp(path, copy)
+            key = tunit_key(copy)
+            FITS(copy, "r+") do fits
+                hdu = fits["UV_DATA"]
+                if value === nothing
+                    fits_movabs_hdu(hdu.fitsfile, hdu.ext)
+                    status = Ref{Cint}(0)
+                    @ccall FITSIO.libcfitsio.ffdkey(hdu.fitsfile.ptr::Ptr{Cvoid},
+                        key::Cstring, status::Ref{Cint})::Cint
+                    fits_assert_ok(status[])
+                else
+                    write_key(hdu, key, value)
+                end
+            end
+            f(copy)
+        end
+    end
+
+    @test first(uvtable_wide(VLBIFiles.load(VLBIFiles.UVData, path)).int_time) == 2u"s"
+    for unit in ("", nothing)
+        with_tunit(path, unit) do copy
+            @test first(uvtable_wide(VLBIFiles.load(VLBIFiles.UVData, copy)).int_time) == 2u"s"
+        end
+    end
+    with_tunit(path, "DAYS") do copy
+        @test_throws "column INTTIM has TUNIT=DAYS" uvtable_wide(VLBIFiles.load(VLBIFiles.UVData, copy))
+    end
+    mktempdir() do dir
+        copy = joinpath(dir, basename(path))
+        cp(path, copy)
+        FITS(copy, "r+") do fits
+            hdu = fits["UV_DATA"]
+            fits_movabs_hdu(hdu.fitsfile, hdu.ext)
+            colnum = FITSIO.Libcfitsio.fits_get_colnum(hdu.fitsfile, "INTTIM")
+            status = Ref{Cint}(0)
+            @ccall FITSIO.libcfitsio.ffdcol(hdu.fitsfile.ptr::Ptr{Cvoid},
+                colnum::Cint, status::Ref{Cint})::Cint
+            fits_assert_ok(status[])
+        end
+        @test !hasproperty(uvtable_wide(VLBIFiles.load(VLBIFiles.UVData, copy)), :int_time)
+    end
 end
 
 @testitem "FITS axis helpers" begin

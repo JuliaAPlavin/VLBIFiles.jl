@@ -380,14 +380,14 @@ _layout(uv) = (length(uv.header.stokes),
                uniqueonly(fw.nchan for fw in uv.freq_windows),
                length(uv.freq_windows))
 
-# FITS-IDI UVW are light-travel seconds; blank unit cards imply that convention.
-function _assert_uvw_seconds(fh, ks)
-    accepted = ("SECONDS", "S", "SEC")
+# Blank FITS-IDI unit cards imply seconds.
+function _assert_seconds(fh, ks)
+    accepted = ("SECONDS", "SECOND", "S", "SEC")
     units = Dict(strip(fh["TTYPE$i"]) => strip(@oget fh["TUNIT$i"] "") for i in 1:fh["TFIELDS"])
     for k in ks
         u = units[string(k)]
         isempty(u) || uppercase(u) ∈ accepted ||
-            error("FITS-IDI UVW column $k has TUNIT=$u, expected $(join(accepted, ", ")) in any case, or no unit at all")
+            error("FITS-IDI column $k has TUNIT=$u, expected $(join(accepted, ", ")) in any case, or no unit at all")
     end
 end
 
@@ -415,7 +415,8 @@ function _widetable_fitsidi(uv, fits)
     hdu  = unique_hdu(fits, "UV_DATA")
     fh   = read_header(hdu)
     cols = lazycolumntable(hdu)                             # FLUX/WEIGHT remain faithful N-D KeyedArray columns
-    _assert_uvw_seconds(fh, uvw_keys(keys(cols)))
+    uvw = uvw_keys(keys(cols))
+    _assert_seconds(fh, haskey(cols, :INTTIM) ? (uvw..., :INTTIM) : uvw)
     _assert_idi_axis_order(axis_types(fh), uv.path)
     n_stokes, nchan_per_IF, n_IF = _layout(uv); n_total = nchan_per_IF * n_IF
     n_complex = fh["MAXIS1"]
