@@ -14,7 +14,8 @@ using TestItemRunner
     export testdata
 
     const ROOT = let
-        dir = joinpath(@__DIR__, "VLBIFiles.jl-testdata")
+        sibling = normpath(joinpath(@__DIR__, "..", "..", "VLBIFiles.jl-testdata"))
+        dir = abspath(get(ENV, "VLBIFILES_TESTDATA", sibling))
         if !isdir(dir)
             @info "Cloning the VLBIFiles.jl test-data repository" dir
             success(`git clone --depth 1 https://github.com/aplavin/VLBIFiles.jl-testdata $dir`) ||
