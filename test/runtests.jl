@@ -1660,31 +1660,41 @@ end
     @test n == 1
 end
 
-@testitem "prefetch!" tags=[:external_data] setup=[TestData] begin
-    # prefetch! is advisory (madvise MADV_WILLNEED): it returns nothing, and the rows it was called
-    # for must read back exactly as a second, never-prefetched handle on the same file reads them.
-    # FITS-IDI: MmapColumn (table) + a mapview-wrapped column (FLUX)
-    uvi = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits"))
-    coli = VLBIFiles.lazycolumntable(VLBIFiles.FITS(uvi.path)["UV_DATA"])
-    refi = VLBIFiles.lazycolumntable(VLBIFiles.FITS(uvi.path)["UV_DATA"])
-    visi, refvisi = VLBIFiles.uvtable_wide(uvi).visibility, VLBIFiles.uvtable_wide(uvi).visibility
-    @test VLBIFiles.prefetch!(coli.BASELINE, 1:10) === nothing          # MmapColumn leaf
-    @test coli.BASELINE[1:10] == refi.BASELINE[1:10]
-    @test VLBIFiles.prefetch!(coli.FLUX, 1:10) === nothing              # mapview over MmapColumn → recursive unwrap
-    @test isequal(coli.FLUX[1:10], refi.FLUX[1:10])
-    @test VLBIFiles.prefetch!(visi, 1:10) === nothing                   # mapped-column chain
-    @test isequal(visi[1:10], refvisi[1:10])
-    # UVFITS: MmapGroupColumn + DATA mapview
-    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))
-    colu = VLBIFiles.lazycolumntable(VLBIFiles.GroupedHDU(VLBIFiles.FITS(uv.path).fitsfile, 1))
-    refu = VLBIFiles.lazycolumntable(VLBIFiles.GroupedHDU(VLBIFiles.FITS(uv.path).fitsfile, 1))
-    visu, refvisu = VLBIFiles.uvtable_wide(uv).visibility, VLBIFiles.uvtable_wide(uv).visibility
-    @test VLBIFiles.prefetch!(colu.BASELINE, 1:10) === nothing          # MmapGroupColumn leaf
-    @test colu.BASELINE[1:10] == refu.BASELINE[1:10]
-    @test VLBIFiles.prefetch!(colu.DATA, 1:10) === nothing              # mapview over MmapGroupColumn
-    @test isequal(colu.DATA[1:10], refu.DATA[1:10])
-    @test VLBIFiles.prefetch!(visu, 1:10) === nothing
-    @test isequal(visu[1:10], refvisu[1:10])
+@testitem "prefetch!" begin
+    using VLBIFiles: Mmap
+    using StructArrays
+    using DataManipulation: mapview
+    # Rows of a temporary file evicted from the page cache (posix_fadvise: Linux only) become resident once requested.
+    Sys.islinux() && @testset for leaf in (:table, :groups)
+        path, io = mktemp()
+        write(io, rand(UInt8, 24 * 2^20)); flush(io)
+        systemerror("fsync", ccall(:fsync, Cint, (Cint,), fd(io)) != 0)
+        @test ccall(:posix_fadvise, Cint, (Cint, Int64, Int64, Cint), fd(io), 0, 0, 4) == 0   # DONTNEED
+        close(io)
+        data = Mmap.mmap(path, Vector{UInt8})
+        start, rowbytes, nrows = 2880, 3 * Mmap.PAGESIZE + 100, 1000      # a FITS-like unaligned data start
+        col = leaf === :table ?
+            VLBIFiles.MmapColumn{Int32, Int32}(VLBIFiles.MmapTableContext(path, data, start, rowbytes, nrows), 0, 1) :
+            VLBIFiles.MmapGroupColumn{Float32}(VLBIFiles.MmapGroupContext(data, start, rowbytes, 1, 4, 1, nrows), 0, 1, 1.0, 0.0)
+        pages(r) = (start + (r - 1) * rowbytes) ÷ Mmap.PAGESIZE + 1 : cld(start + r * rowbytes, Mmap.PAGESIZE)
+        function resident()
+            v = zeros(UInt8, cld(length(data), Mmap.PAGESIZE))
+            GC.@preserve data systemerror("mincore",
+                ccall(:mincore, Cint, (Ptr{Cvoid}, Csize_t, Ptr{UInt8}), pointer(data), length(data), v) != 0)
+            isodd.(v)
+        end
+        @test !any(resident())
+        # through a SubArray, a MappedArray and a StructArray with an in-memory component; rows 1, 9, 10 and a run
+        # longer than one readahead window
+        wanted = [9, 10, 1, 101:600...]
+        x = StructArray((a = view(mapview(identity, col), wanted), b = 1:length(wanted)))
+        @test VLBIFiles.prefetch!(x, eachindex(wanted)) === nothing
+        want = reduce(vcat, map(pages, wanted))
+        @test timedwait(() -> all(resident()[want]), 10) === :ok
+        @test !any(resident()[pages(5)])
+        @test_throws BoundsError VLBIFiles.prefetch!(col, [nrows + 1])
+        finalize(data); rm(path)
+    end
 end
 
 @testitem "UV_DATA axis order" tags=[:external_data] setup=[TestData] begin

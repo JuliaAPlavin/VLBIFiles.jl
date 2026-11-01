@@ -223,10 +223,10 @@ end
 
 materialize_columns(cols::NamedTuple{N, <:Tuple{Vararg{MmapGroupColumn}}}) where {N} = map(collect, cols)
 
-function prefetch!(c::MmapGroupColumn, rows::AbstractUnitRange{<:Integer})
-    ctx = c.ctx
-    start = ctx.data_start + (first(rows) - 1) * ctx.group_bytes
-    ccall(:madvise, Cint, (Ptr{UInt8}, Csize_t, Cint),
-          pointer(ctx.data, start + 1), length(rows) * ctx.group_bytes, Cint(3))   # MADV_WILLNEED = 3
-    return nothing
+function prefetch!(c::MmapGroupColumn, rows::AbstractVector{<:Integer})
+    checkbounds(c, rows)
+    (; data, data_start, group_bytes) = c.ctx
+    _foreach_run(rows) do a, b
+        _willneed!(data, (data_start + (a - 1) * group_bytes + 1):(data_start + b * group_bytes))
+    end
 end

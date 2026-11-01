@@ -122,15 +122,52 @@ end
     @inbounds dest[idx] = col[idx]
 end
 
-function prefetch!(c::MmapColumn, rows::AbstractUnitRange{<:Integer})
-    ctx = c.ctx
-    start = ctx.data_start + (first(rows) - 1) * ctx.row_bytes
-    ccall(:madvise, Cint, (Ptr{UInt8}, Csize_t, Cint),
-          pointer(ctx.data, start + 1), length(rows) * ctx.row_bytes, Cint(3))   # MADV_WILLNEED = 3
-    return nothing
+const WILLNEED_PIECE = 128 * 1024   # ≤ what one WILLNEED call reads: Linux's default readahead window, macOS's 1 MiB
+
+# Ask the OS to read `bytes` of the mapping `data` ahead: Linux needs a page-aligned start, and one call reads at
+# most one readahead window, hence the pieces.
+function _willneed!(data::Vector{UInt8}, bytes::AbstractUnitRange)
+    isempty(bytes) && return nothing
+    checkbounds(data, bytes)
+    GC.@preserve data begin
+        p = UInt(pointer(data, first(bytes)))
+        a = p - p % Mmap.PAGESIZE
+        e = p + length(bytes)
+        while a < e
+            n = min(WILLNEED_PIECE, e - a)
+            systemerror("madvise(MADV_WILLNEED)",
+                ccall(:madvise, Cint, (Ptr{Cvoid}, Csize_t, Cint), Ptr{Cvoid}(a), n, Mmap.MADV_WILLNEED) != 0)
+            a += n
+        end
+    end
+    nothing
 end
 
-prefetch!(c::MappedArray, rows::AbstractUnitRange{<:Integer}) = prefetch!(parent(c), rows)
+# `f(a, b)` for each run `a:b` of adjacent values in `rows`, in order
+function _foreach_run(f, rows::AbstractVector{<:Integer})
+    isempty(rows) && return nothing
+    a = b = first(rows)
+    for r in Iterators.drop(rows, 1)
+        r == b + 1 ? (b = r) : (f(a, b); a = b = r)
+    end
+    f(a, b)
+    nothing
+end
+
+function prefetch!(c::MmapColumn, rows::AbstractVector{<:Integer})
+    checkbounds(c, rows)
+    (; data, data_start, row_bytes) = c.ctx
+    _foreach_run(rows) do a, b
+        _willneed!(data, (data_start + (a - 1) * row_bytes + 1):(data_start + b * row_bytes))
+    end
+end
+
+prefetch!(c::MappedArray, rows::AbstractVector{<:Integer}) = prefetch!(parent(c), rows)
+prefetch!(c::SubArray{<:Any,1}, rows::AbstractVector{<:Integer}) = prefetch!(parent(c), view(only(parentindices(c)), rows))
+prefetch!(c::StructArray, rows::AbstractVector{<:Integer}) = foreach(x -> prefetch!(x, rows), StructArrays.components(c))
+# in memory: nothing to read
+prefetch!(::Array, ::AbstractVector{<:Integer}) = nothing
+prefetch!(::AbstractRange, ::AbstractVector{<:Integer}) = nothing
 
 # Prefetch the byte span backing a chunk of lazy visibility or weight matrices.
 _backing_mmaprow(v) = parent(keyless_unname(keyless_unname(v).block))
@@ -138,16 +175,8 @@ function prefetch!(col::AbstractVector{<:KeyedArray})
     isempty(col) && return nothing
     r = _backing_mmaprow(first(col))
     r isa MmapArrayRow || return nothing      # column not mmap-backed ⇒ nothing to prefetch
-    ctx = r.ctx
-    lo = hi = r.pos
-    for v in col
-        p = _backing_mmaprow(v).pos
-        p < lo && (lo = p)
-        p > hi && (hi = p)
-    end
-    ccall(:madvise, Cint, (Ptr{UInt8}, Csize_t, Cint),
-          pointer(ctx.data, lo), (hi - lo) + ctx.row_bytes, Cint(3))   # MADV_WILLNEED
-    return nothing
+    lo, hi = extrema(v -> _backing_mmaprow(v).pos, col)
+    _willneed!(r.ctx.data, lo:(hi + length(r) * sizeof(eltype(r)) - 1))
 end
 
 function _fits_get_hduaddr(fitsfile)

@@ -32,6 +32,11 @@ export uvtable, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefe
     interferometer_model, model_comps, calc_table, phase_cal, system_temperature,
     gain_curve, weather, flags
 
+"""
+    prefetch!(col, rows::AbstractVector{<:Integer})
+
+Ask the OS to read the file bytes behind `col[rows]` ahead of use; columns held in memory need nothing.
+"""
 function prefetch! end
 
 include("fitsio/grouphdu.jl")
