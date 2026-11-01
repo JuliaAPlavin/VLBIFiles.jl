@@ -410,6 +410,10 @@ puts FITS-IDI visibilities on the package Fourier convention without reordering 
 _sideband_imsign(freq_windows) =
     flatmap(fw -> fill(fw.sideband < 0 ? Int8(1) : Int8(-1), fw.nchan), freq_windows)
 
+# The weights stored as the third COMPLEX entry of each record's data block.
+_embedded_weights(col, n_complex, n_stokes, n_total, frq) =
+    mapview(nd -> KeyedArray(FitsWMatrixEmb(keyless_unname(nd), n_complex, n_stokes, n_total); stokes=axiskeys(nd, :STOKES), freq=frq), col)
+
 function _widetable_fitsidi(uv, fits)
     length(unique(fw.freqid for fw in uv.freq_windows)) == 1 || error("multi-FREQID files not supported")
     hdu  = unique_hdu(fits, "UV_DATA")
@@ -435,7 +439,7 @@ function _widetable_fitsidi(uv, fits)
     weight = if haskey(cols, :WEIGHT)                        # separate WEIGHT N-D (per stokes, band)
         mapview(w -> KeyedArray(FitsWMatrixSep(keyless_unname(w), n_stokes, nchan_per_IF, n_total); stokes=axiskeys(w, :STOKES), freq=frq), cols.WEIGHT)
     else                                                     # embedded weight = 3rd COMPLEX entry of FLUX
-        mapview(nd -> KeyedArray(FitsWMatrixEmb(keyless_unname(nd), n_complex, n_stokes, n_total); stokes=axiskeys(nd, :STOKES), freq=frq), cols.FLUX)
+        _embedded_weights(cols.FLUX, n_complex, n_stokes, n_total, frq)
     end
     wt = StructArray((; baseline, datetime, uvw, source, source_id, visibility, weight))
     _finalize(wt, meta, uv)
@@ -461,7 +465,7 @@ function _widetable_uvfits(uv, fits)
     # UVFITS values already follow its declared sky-frequency axis.
     imsign = ones(Int8, n_total)
     visibility = mapview(nd -> _viscell(nd, n_complex, n_stokes, n_total, frq, imsign), cols.DATA)
-    weight     = mapview(nd -> KeyedArray(FitsWMatrixEmb(keyless_unname(nd), n_complex, n_stokes, n_total); stokes=axiskeys(nd, :STOKES), freq=frq), cols.DATA)
+    weight     = _embedded_weights(cols.DATA, n_complex, n_stokes, n_total, frq)
     wt = StructArray((; baseline, datetime, uvw, source, source_id, visibility, weight))
     _finalize(wt, meta, uv)
 end
