@@ -4,8 +4,8 @@ using Reexport
 using DataManipulation
 using DataManipulation.FlexiMaps: MappedArray
 using Tables
-import Tables: columnnames
-using FITSIO: FITSHeader, FITS, TableHDU, read_header, colnames, FITSIO, assert_open, fits_get_col_info, CFITSIO, fits_try_read_extname
+using Tables: columnnames
+using FITSIO: FITSHeader, FITS, TableHDU, read_header, FITSIO, assert_open, fits_get_col_info, CFITSIO, fits_try_read_extname
 using FITSIO.Libcfitsio: fits_get_coltype, fits_get_colnum, fits_get_num_rows, fits_file_name, fits_movabs_hdu
 using Mmap
 using NamedDims: NamedDimsArray
