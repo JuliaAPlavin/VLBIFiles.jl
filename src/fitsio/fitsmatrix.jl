@@ -1,5 +1,3 @@
-using NamedDims: NamedDimsArray
-
 # Lazy `(stokes, channel)` view over a flat FITS COMPLEX block.
 const _BLOCK_AXES = (:COMPLEX, :stokes, :channel)
 struct FitsVMatrix{T,P} <: AbstractMatrix{Complex{T}}

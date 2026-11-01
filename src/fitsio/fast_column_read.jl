@@ -1,6 +1,3 @@
-using Mmap
-using FITSIO.Libcfitsio: fits_get_coltype, fits_get_colnum, fits_get_num_rows, fits_file_name, fits_movabs_hdu
-
 struct MmapTableContext
     filepath::String
     data::Vector{UInt8}

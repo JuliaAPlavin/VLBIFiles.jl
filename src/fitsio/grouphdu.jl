@@ -80,8 +80,6 @@ function _fill_data!(ngroups, hdu, buf_grp, buf_data, result_grp, result_data, :
     end
 end
 
-using Mmap
-
 """
     MmapGroupContext
 
