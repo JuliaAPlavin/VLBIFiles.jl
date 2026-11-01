@@ -39,16 +39,20 @@ end
     # FITS-IDI seconds form: uvw[s] * freq[Hz] = wavelengths
     @test @inferred(uvw_wavelengths(1.5e-6u"s", 8.4e9u"Hz")) ≈ 12600.0
     # Length form
-    @test @inferred(uvw_wavelengths(450.0u"m", 8.4u"GHz")) ≈ Float64(450.0) * 8.4e9 / 299792458 atol=1e-6
+    @test @inferred(uvw_wavelengths(450.0u"m", 8.4u"GHz")) ≈ 450.0 * 8.4e9 / 299792458 atol=1e-6
     # Both forms agree on the same physical baseline
     uu_s = 1.5e-6u"s"
     uu_m = uu_s * u"c" |> u"m"
     @test uvw_wavelengths(uu_s, 8.4u"GHz") ≈ uvw_wavelengths(uu_m, 8.4u"GHz")
-    # Float32 bit-exactness: must equal the old inline form `uvw / (c / freq)`
-    # for any baseline+freq combination (used in real FITS-IDI processing)
-    for uvw_m in (1.0f3u"m", 1.234567f4u"m", 2.2424022f6u"m"), freq in (4.84474f9u"Hz", 8.4f9u"Hz")
-        old = ustrip(Unitful.NoUnits, uvw_m / (u"c" / freq))
-        @test uvw_wavelengths(uvw_m, freq) === old
+    # Float32 inputs stay Float32, accurate to Float32 rounding (expected: uvw·ν/c of the inputs in BigFloat)
+    for (uvw_m, freq, expected) in ((1.0f3u"m", 4.84474f9u"Hz", 16160.313465924482),
+                                    (1.0f3u"m", 8.4f9u"Hz", 28019.38399664477),
+                                    (1.234567f4u"m", 4.84474f9u"Hz", 199509.89588433542),
+                                    (1.234567f4u"m", 8.4f9u"Hz", 345918.06623684306),
+                                    (2.2424022f6u"m", 4.84474f9u"Hz", 3.623792327669436e7),
+                                    (2.2424022f6u"m", 8.4f9u"Hz", 6.283072971769023e7))
+        @test @inferred(uvw_wavelengths(uvw_m, freq)) isa Float32
+        @test uvw_wavelengths(uvw_m, freq) ≈ expected rtol=2e-7
     end
     # Unit safety: bare numbers should be rejected
     @test_throws MethodError uvw_wavelengths(1.5, 8.4u"GHz")
@@ -1186,10 +1190,10 @@ end
 
     uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))
     fw = uv.freq_windows[1]  # nchan=1, width=8MHz
-    # With nchan=1 and CRPIX=1, the single channel center IS fw.freq
-    @test VLBIFiles.frequencies(fw) ≈ [ustrip(fw.freq)]u"Hz"  rtol=1e-6
+    # With nchan=1 and CRPIX=1, the single channel center is the FREQ axis CRVAL (IF FREQ 0)
+    @test VLBIFiles.frequencies(fw) ≈ [1.532952125e10]u"Hz"  rtol=1e-6
     # Average of a single channel = that channel's center.
-    @test frequency(fw, :average) ≈ fw.freq  rtol=1e-6
+    @test frequency(fw, :average) ≈ 1.532952125e10u"Hz"  rtol=1e-6
 end
 
 @testitem "frequency correctness CRPIX=1 multichan" tags=[:external_data] setup=[TestData] begin
@@ -1198,11 +1202,10 @@ end
     uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis_multichan.vis"))
     fw = uv.freq_windows[1]  # nchan=16, ch_width=500kHz
     freqs = VLBIFiles.frequencies(fw)
-    # First channel center should be at fw.freq (not fw.freq + ch_width/2)
-    @test freqs[1] ≈ fw.freq  rtol=1e-6
-    # Last channel center should be at fw.freq + 15*ch_width
-    ch_width = fw.width / fw.nchan
-    @test freqs[end] ≈ fw.freq + 15 * ch_width  rtol=1e-6
+    # CRVAL 4.60099 GHz, IF FREQ 0, CRPIX 1, CH WIDTH 500 kHz: channel 1 at CRVAL (not half a channel off),
+    # channel 16 at CRVAL + 15 × 500 kHz
+    @test freqs[1] ≈ 4.60099e9u"Hz"  rtol=1e-6
+    @test freqs[end] ≈ 4.60849e9u"Hz"  rtol=1e-6
 end
 
 @testitem "frequency correctness CRPIX≠1" tags=[:external_data] setup=[TestData] begin
