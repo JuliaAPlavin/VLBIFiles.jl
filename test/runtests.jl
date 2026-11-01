@@ -2250,7 +2250,7 @@ end
     ra = VLBIFiles._is_difx_ra
     @test v("DiFX-ra") === nothing && ra("DiFX-ra") && ra("DIFX-RA") && ra(" difx_ra ")
     @test !ra(nothing) && !ra("DIFX-trunk") && !ra("DIFX-2.0.1") && !ra("DiFX-radio")
-    # the gate itself: the DiFX 2.1 release fixed both PHASE-CAL bugs
+    # the cutoff itself: the DiFX 2.1 release fixed both PHASE-CAL bugs
     @test v("DIFX-2.0.1") < v"2.1" && v("DiFX-1.5.4") < v"2.1"
     @test v("DIFX-2.1") ≥ v"2.1" && v("DIFX-2.8.1") ≥ v"2.1"
 end
