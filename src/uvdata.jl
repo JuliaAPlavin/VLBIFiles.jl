@@ -166,7 +166,8 @@ function AntArray(geom_hdu::TableHDU, array_ix::Integer, antenna_table)
             ats = DataManipulation.filterview(
                 r -> r.ARRAY == array_ix && strip(r.ANNAME) == strip(row.ANNAME), antenna_table)
             isempty(ats) &&
-                error("ARRAY_GEOMETRY antenna $(strip(row.ANNAME)) of array $array_ix has no ANTENNA table row")
+                error("ARRAY_GEOMETRY antenna $(strip(row.ANNAME)) of array $array_ix has no ANTENNA table row; " *
+                      "Memo 114 has both tables name the same antennas")
             at = first(ats)
             _antenna_fields(r) = (r.ANTENNA_NO, strip(r.POLTYA), strip(r.POLTYB), first(r.POLAA), first(r.POLAB))
             antenna_fields = map(_antenna_fields, ats)

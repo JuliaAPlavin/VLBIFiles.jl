@@ -51,7 +51,7 @@ unpopulated; empty tables are validated from the header alone.
 """
 function _npol(tbl, hdr, what, cols_2)
     haskey(hdr, "NO_POL") ||
-        error("$what has no NO_POL keyword")
+        error("$what has no NO_POL keyword, so its per-polarization columns cannot be resolved")
     npol = hdr["NO_POL"]
     npol ∈ (1, 2) || error("$what declares NO_POL=$npol, expected 1 or 2")
     for c in cols_2
@@ -486,10 +486,9 @@ function flags(uv::UVData)
     widened = DataManipulation.filterview(
         r -> !(all(==(1), r.BANDS) && all(==(1), r.PFLAGS)), tbl)
     nwidened = length(widened)
-    widened_seconds = sum(r -> ustrip(u"s", _idi_seconds(r.TIMERANG[2] - r.TIMERANG[1])),
-                          widened; init=0.0)
+    antenna_time = sum(r -> _idi_seconds(r.TIMERANG[2] - r.TIMERANG[1]), widened; init=0.0u"s")
     nwidened > 0 && @warn("FLAG rows narrower than the whole antenna were widened to it (over-flagging)",
-                          nwidened, ntotal=length(tbl), antenna_seconds=widened_seconds, path=uv.path)
+                          nwidened, ntotal=length(tbl), antenna_time, path=uv.path)
     rdate = _reference_date(uv, hdr)
     StructArray((;
         antenna_no = map(a -> Int(a[1]), tbl.ANTS),
