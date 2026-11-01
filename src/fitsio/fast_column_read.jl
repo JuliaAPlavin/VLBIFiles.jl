@@ -57,8 +57,7 @@ end
 Base.collect(col::MmapColumn) = only(materialize_columns((col,)))
 Base.copyto!(dest::AbstractVector, col::MmapColumn) = (_multi_collect((col,), col.ctx, (dest,)); dest)
 
-function materialize_columns(cols::Union{Tuple, NamedTuple})
-    @assert all(c -> c isa MmapColumn, cols)
+function materialize_columns(cols::Union{Tuple{MmapColumn, Vararg{MmapColumn}}, NamedTuple{<:Any, <:Tuple{MmapColumn, Vararg{MmapColumn}}}})
     @assert allequal(c.ctx for c in cols)
     _multi_collect(cols, first(cols).ctx)
 end
