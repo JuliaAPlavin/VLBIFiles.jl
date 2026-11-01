@@ -483,6 +483,7 @@ end
 
 function _finalize(wt, cols, uv)
     haskey(cols, :INTTIM) && (wt = @insert wt.int_time = cols.INTTIM .* u"s")
+    # a warning, not an error: real FITS-IDI files can be unsorted
     issorted(wt.datetime)                   || @warn "visibility rows are not time-sorted" path=uv.path
     _has_noncanonical_baseline(wt.baseline) && @warn "some physical baselines appear in both orientations" path=uv.path
     wt
