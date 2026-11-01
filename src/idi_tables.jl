@@ -52,7 +52,7 @@ unpopulated; empty tables are validated from the header alone.
 function _npol(tbl, hdr, what, cols_2)
     haskey(hdr, "NO_POL") ||
         error("$what has no NO_POL keyword: how many polarizations its numbered columns carry cannot be resolved")
-    npol = Int(hdr["NO_POL"])
+    npol = hdr["NO_POL"]
     npol ∈ (1, 2) || error("$what declares NO_POL=$npol, expected 1 or 2")
     for c in cols_2
         width = hasproperty(tbl, c) && !isempty(tbl) ? length(first(getproperty(tbl, c))) : nothing

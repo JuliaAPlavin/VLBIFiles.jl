@@ -526,8 +526,8 @@ function load(::Type{UVData}, path)
                 ix=1,
                 freq=fd["CRVAL"] * u"Hz",
                 width=nchan * abs(cdelt) * u"Hz",
-                nchan=Int16(nchan),
-                sideband=Int8(sign(cdelt)),
+                nchan,
+                sideband=sign(cdelt),
                 crpix=freq_crpix,
             )]
         end

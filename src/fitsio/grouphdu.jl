@@ -119,7 +119,7 @@ function _mmap_groupedhdu_context(hdu::GroupedHDU)
 
     addr = _fits_get_hduaddr(hdu.fitsfile)
     return MmapGroupContext(_mmap_sequential(filepath), addr.datastart, group_bytes,
-                            pcount, elem_size, Int(data_nelem), Int(ngroups))
+                            pcount, elem_size, data_nelem, ngroups)
 end
 
 """
