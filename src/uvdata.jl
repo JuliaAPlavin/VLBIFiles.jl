@@ -195,7 +195,6 @@ end
 Base.length(a::AntArray) = length(a.antennas)
 Base.getindex(a::AntArray, i::Int) = a.antennas[i]
 Base.setindex(a::AntArray, ant::Antenna, i::Int) = @set a.antennas[i] = ant
-ant_by_name(a::AntArray, name::Symbol) = filteronly(ant -> ant.name == name, a.antennas)
 
 
 function Baseline_from_fits(b::Real)
@@ -274,18 +273,21 @@ function uvw_keys(colnames)
 end
 
 
-function to_proper_stokes(stokes::Symbol, ant_arrays, bl::Baseline{Symbol})
-    length(ant_arrays) == 1 || error("Modify poltypes in multi-array UVData is not supported")
-    ant_array = only(ant_arrays)
-    ants = ant_by_name.(Ref(ant_array), bl.antennas)
-    poltypes_is =
-        stokes == :RR ? (1, 1) :
-        stokes == :LL ? (2, 2) :
-        stokes == :RL ? (1, 2) :
-        stokes == :LR ? (2, 1) :
-        error("Unsupported stokes: $stokes")
-    poltypes = map((a, i) -> a.poltypes[i], ants, poltypes_is)
-    return Symbol(poltypes...)
+# Each row's correlation labels, by baseline: the file's when all antennas share one receptor pair, else rebuilt
+# from the two antennas' receptors in the label's receptor slots.
+function _row_stokes(uv::UVData)
+    stk = uv.header.stokes
+    allequal(a.poltypes for arr in uv.ant_arrays for a in arr.antennas) && return Returns(stk)
+    length(uv.ant_arrays) == 1 || error("Modify poltypes in multi-array UVData is not supported")
+    slot = VLBIData.feed_slot_map(stk)
+    slots = map(eachindex(stk)) do s
+        Tuple(@something findfirst(==(s), slot) error("$(stk[s]) is not a correlation of two receptors"))
+    end
+    ants = dictionary(a.name => a for a in only(uv.ant_arrays).antennas)
+    function (bl)
+        a, b = map(n -> ants[n], bl.antennas)
+        map(((p, q),) -> VLBIData.feeds_to_stokes((a.poltypes[p], b.poltypes[q])), slots)
+    end
 end
 
 
@@ -295,18 +297,17 @@ function uvtable(uv::UVData)
         @warn "narrow uvtable drops source identity; use uvtable_wide for multi-source files" path=uv.path
     stk = uv.header.stokes
     nch = uniqueonly(fw.nchan for fw in uv.freq_windows)
-    # Translate labels only for mixed-feed arrays.
-    stokes_asis = length(@p uv.ant_arrays flatmap(_.antennas) map(_.poltypes) unique) == 1
-    properstokes(s, bl) = stokes_asis ? s : to_proper_stokes(s, uv.ant_arrays, bl)
+    row_stokes = _row_stokes(uv)
     @p begin
         wt
         flatmap() do r
+            rstk = row_stokes(r.baseline)
             @p Iterators.product(eachindex(stk), 1:nch, enumerate(uv.freq_windows)) filtermap() do (s, chan, (iif, fw))
                 k = chan + nch * (iif - 1)
                 w = r.weight[s, k]
                 w > 0 || return nothing
                 (; r.datetime,
-                   stokes = properstokes(stk[s], r.baseline),
+                   stokes = rstk[s],
                    freq_spec = fw,
                    spec = VisSpec(r.baseline, UV(UVW(uvw_wavelengths.(r.uvw, frequency(fw, :average))...))),
                    value = U.Value(r.visibility[s, k], 1/√w))

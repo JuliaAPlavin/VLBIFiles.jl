@@ -393,6 +393,15 @@ end
     @test tbl[1].stokes == :XR
     @test tbl[1].value ≈ (0.54561967f0 - 0.03217088f0im) ±ᵤ 0.03644394f0
 
+    # linear labels relabel too: FD's (R, L) against the others' (X, Y)
+    uv_lin = @set uv.header.stokes = [:XX, :YY, :XY, :YX]
+    uv_lin = @modify(a -> (@set a.poltypes = (:X, :Y)), only(uv_lin.ant_arrays).antennas[∗])
+    uv_lin = @set only(uv_lin.ant_arrays)[2].poltypes = (:R, :L)
+    tbl = uvtable(uv_lin)
+    @test antenna_names(tbl[1]) == (:FD, :HN)
+    @test tbl[1].stokes == :RX
+    @test unique(tbl.stokes) == [:RX, :LY, :RY, :LX, :XX, :YY, :XY, :YX]
+
     # AIPS Memo 117 §4.1: POLAA/POLAB stored in degrees, exposed as Antenna.feed_offsets in radians.
     # vis.fits has all-zero POLAA/POLAB, so feed_offsets are all (0.0, 0.0) — finite, not NaN.
     @test antarr[2].feed_offsets == (0.0, 0.0)
