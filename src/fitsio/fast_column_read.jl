@@ -204,8 +204,7 @@ _compute_column_byte_offset(fitsfile, target_colnum::Integer) =
     sum(c -> _column_byte_width(fitsfile, c), 1:(target_colnum - 1); init=0)
 
 const _CFITSIO_TYPECODE_TO_JULIA = Dict{Int, DataType}(
-    # TLOGICAL (14) deliberately excluded: FITS stores 'T'/'F'/'\0' bytes,
-    # which cannot be correctly interpreted via ntoh(unsafe_load(Ptr{Bool}(...)))
+    # no TLOGICAL (14): its 'T'/'F'/'\0' bytes are not Bools
     11 => UInt8,    # TBYTE
     12 => Int16,    # TSHORT
     21 => Int32,    # TLONG (equivalent)

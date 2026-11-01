@@ -13,35 +13,28 @@
     for fname in fixtures
         path = testdata("pkg-data", fname)
         @testset "$fname" begin
-            # Eager path (existing)
+            # eager reader
             eager = FITSIO.FITS(path) do f
                 read(VLBIFiles.GroupedHDU(f.fitsfile, 1))
             end
 
-            # Lazy path (new)
+            # lazy reader
             lazy = FITSIO.FITS(path) do f
                 VLBIFiles.lazycolumntable(VLBIFiles.GroupedHDU(f.fitsfile, 1))
             end
 
-            # Same parameter columns in the same order — both readers build
-            # the NamedTuple in PTYPE order (PTYPE1..PCOUNT) followed by :DATA,
-            # so we compare ordered. Set-based equality would silently mask
-            # reorder bugs.
+            # both list the columns in PTYPE order, then :DATA; compared ordered, as a set would hide reordering
             @test keys(eager) == keys(lazy)
 
-            # Each parameter column: same length, same values element-wise. Eager is always
-            # Vector{Float64}; lazy is the honest on-disk precision — Float32 for a pure-rescale
-            # column (UU/VV/WW: PZERO=0), Float64 only when PZERO needs the headroom (DATE). So
-            # compare eager rounded to the lazy column's precision.
+            # eager columns are Float64; lazy ones keep the on-disk Float32 unless a nonzero PZERO needs
+            # Float64 (DATE), so compare at the lazy column's precision
             for k in keys(eager)
                 k === :DATA && continue
                 @test isequal(eltype(lazy[k]).(eager[k]), lazy[k])
             end
 
-            # DATA: eager is `Array{Float32, 7}` with groups along the last axis;
-            # lazy is a column whose elements are per-group N-D KeyedArrays
-            # (COMPLEX, STOKES, FREQ, IF, RA, DEC). Values are column-major identical,
-            # so compare per-group modulo shape via `vec` — at head, tail, and middle.
+            # DATA: eager has groups along the last axis, lazy one KeyedArray per group, both column-major;
+            # compare `vec`s of the first, last and middle groups
             edata = eager[:DATA]
             ldata_col = lazy[:DATA]
             @test length(ldata_col) == size(edata, ndims(edata))

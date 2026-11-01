@@ -90,7 +90,7 @@ struct MmapGroupContext
     data_start::Int
     group_bytes::Int
     pcount::Int
-    data_elem_size::Int       # |BITPIX|/8 (typically 4 for BITPIX=-32)
+    data_elem_size::Int       # |BITPIX|/8
     data_nelem_per_group::Int # prod(NAXIS2..NAXISm)
     ngroups::Int
 end

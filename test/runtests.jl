@@ -475,8 +475,6 @@ end
 end
 
 @testitem "closures calculations" tags=[:external_data] setup=[TestData] begin
-    # using VLBIDataExtra: read_uvtbl, closures_a_single, closures_a_all, closures_p_single, closures_p_all
-    # import VLBIDataExtra: VLBIData
     using DataManipulation
     using VLBIFiles.Uncertain
 
@@ -844,8 +842,7 @@ end
     using VLBIFiles: FITSIO
     using Dates
 
-    # What "FITS IDI large" pins on a file too big to publish, pinned here on one that is published:
-    # a single Stokes and 16 bands, so a length-1 STOKES axis and the multi-band FLUX/WEIGHT shapes.
+    # a single Stokes and 16 bands: a length-1 STOKES axis and the multi-band FLUX/WEIGHT shapes
     p = testdata("astrogeo/leotest+1.5us.fits")
 
     uvf = VLBIFiles.load(VLBIFiles.UVData, p)
@@ -1525,10 +1522,8 @@ end
     @test VLBIFiles._parse_poltypes("future basis") === (:U, :U)
 end
 
-# Measuring 0-alloc indexing: a bare `@allocated m[i,j]` at testitem top-level reports a spurious
-# ~16 bytes because the non-const local return value is boxed across the dynamic scope (a plain
-# Vector{Float32} getindex shows the same artifact). `allocs` does the @allocated inside its own
-# compiled loop, so the genuine per-index cost (0) is what's measured.
+# `allocs` measures inside its own compiled loop: a bare top-level `@allocated m[i,j]` boxes the
+# non-const local result and reports a spurious allocation.
 @testitem "FitsVMatrix" begin
     function allocs(m, i, j, n)
         a = 0
@@ -1638,7 +1633,7 @@ end
                 "misc/05BBA01_VENUS22.LTB_LL.1FITS.excerpt.fits")
         uv = VLBIFiles.load(VLBIFiles.UVData, testdata(rel))
         @test uv.header.object == "MULTI"
-        msg = "per-row SOURCE random parameter (multi-source format)"
+        msg = "multi-source UVFITS (a per-row SOURCE random parameter)"
         @test_throws msg VLBIFiles.uvtable_wide(uv)
         @test_throws msg uvtable(uv)
         @test_throws msg VLBIFiles.sources(uv)   # same refusal, not a fabricated :MULTI catalogue
@@ -2290,7 +2285,7 @@ end
     @test ops([false, true], asc, "DIFX-RA") == [VLBIFiles.tone_unchanged, VLBIFiles.tone_values_only]
     @test ops([false, true], desc, "DiFX-ra") == [VLBIFiles.tone_unchanged, VLBIFiles.tone_values_and_freqs]
 
-    # a band with a SINGLE tone has no ordering to read at all: the classic convention's descending
+    # a band with a single tone has no ordering to read at all: the classic convention's descending
     # PC_FREQ can never show up in it, so no file of that shape can pin the phase sense — such a band
     # is returned untransformed, loudly, rather than refused for a version it could never be told by
     one = [SMatrix{1,2,Float64}(1.0e9, 2.0e9)]
@@ -2300,13 +2295,13 @@ end
     @test ops([false, true], one, "DIFX-2.8.1") == fill(VLBIFiles.tone_unchanged, 2)
 
     # ...and an ascending band whose writer is unknown is a hard error, not a coin flip
-    @test_throws "does not identify its correlator version" ops([false, true], asc, nothing)
+    @test_throws "ascending tone frequencies of an unknown writer" ops([false, true], asc, nothing)
     @test_throws "no CORRVERS HISTORY card" ops([false, true], asc, nothing)
     @test_throws "CORRVERS = DIFX-trunk names no release" ops([false, true], asc, "DIFX-trunk")
 
     # a band that is neither strictly ascending nor strictly descending belongs to no class
-    @test_throws "cannot be resolved" ops([false, true], [row(2.0e9, 2.0e9)], "DIFX-2.0.1")
-    @test_throws "cannot be resolved" ops([false, true],
+    @test_throws "neither strictly ascending nor strictly descending" ops([false, true], [row(2.0e9, 2.0e9)], "DIFX-2.0.1")
+    @test_throws "neither strictly ascending nor strictly descending" ops([false, true],
         [SMatrix{3,2,Float64}(1e9, 1.1e9, 1.2e9, 2.0e9, 2.2e9, 2.1e9)], "DIFX-2.0.1")
     # ...nor does one whose order flips from row to row
     @test_throws "not consistently monotonic" ops([false, true], [asc[1], desc[1]], "DIFX-2.0.1")
@@ -2324,7 +2319,7 @@ end
     using StaticArrays
 
     # [tone, band] phasors of a 2-band file, band 2 lower-sideband: whichever class it belongs to, the
-    # values end up conjugated AND reversed in tone order. The tone-pair delay is therefore untouched
+    # values end up conjugated and reversed in tone order. The tone-pair delay is therefore untouched
     # and the band-centre phase is negated.
     m = SMatrix{2,2,ComplexF32}(cis(0.3f0), cis(1.1f0), cis(-0.4f0), cis(0.9f0))
     @test VLBIFiles._tones_to_sky(m, nothing) === m
@@ -2356,7 +2351,7 @@ end
     using VLBIFiles.FITSIO: FITS
 
     # the published excerpt keeps this scan and every auxiliary table verbatim, so every assertion
-    # below holds on it exactly as on the 5.9 GB original it was cut from
+    # below holds on it exactly as on the original it was cut from
     p = testdata("vlba-difx/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.excerpt.idifits")
     uv = VLBIFiles.load(VLBIFiles.UVData, p)
     # VLBA 15 GHz, 8 IFs alternating LSB/USB, 16 channels × 0.5 MHz
@@ -2383,11 +2378,10 @@ end
                     -107.896441, -105.698923, -106.339585, -93.010869] rtol=1e-6
 
     # the tone phasors are on the same convention: a station's instrumental phase wander is common
-    # to its whole comb, so the per-IF tone phases of one station correlate POSITIVELY across
-    # sidebands (they correlated −0.97 before `_tones_to_sky`)
+    # to its whole comb, so the per-IF tone phases of one station correlate positively across sidebands
     pc = phase_cal(uv)
     # DIFX-2.0.1: ascending PC_FREQ, but values conjugated and in reversed tone order (the two
-    # difx2fits bugs DiFX 2.1 fixed) — the `:values` class, which leaves PC_FREQ alone
+    # difx2fits bugs DiFX 2.1 fixed) — `tone_values_only`, which leaves PC_FREQ alone
     @test VLBIFiles._corrvers(uv) == "DIFX-2.0.1"
     @test VLBIFiles._tone_sideband_ops(VLBIFiles._lsb_bands(uv, 8), pc.freq_1, "DIFX-2.0.1", "PC_FREQ_1") ==
           [VLBIFiles.tone_values_only, VLBIFiles.tone_unchanged, VLBIFiles.tone_values_only,
@@ -2518,7 +2512,7 @@ end
     using VLBIFiles.FITSIO: FITS
 
     # VLBA hardware correlator (FXCORVER 4.22, no CORRVERS card) with lower-sideband bands and a
-    # PHASE-CAL table of ONE tone per band. With one tone there is no tone order to read, so AIPS
+    # PHASE-CAL table of one tone per band. With one tone there is no tone order to read, so AIPS
     # PCCOR's descending-PC_FREQ detector can physically never fire and nothing in the file — nor in
     # any file of this shape — can pin its sideband transform. It stays unchanged with a warning,
     # before the reader's global phase convention is applied.
@@ -2628,14 +2622,14 @@ end
     using Dates, Unitful
 
     # DiFX 1.5.4 with a lower-sideband band, but no PHASE-CAL table at all: nothing to classify, and
-    # the missing-table error is the same as it ever was. Its UV_DATA LSB band is all zeros, so only
+    # reading it is the missing-table error. Its UV_DATA LSB band is all zeros, so only
     # the metadata is worth asserting here.
     p = testdata("misc/V389B.0.excerpt.FITS")
     uv = VLBIFiles.load(VLBIFiles.UVData, p)
     @test map(fw -> fw.sideband, uv.freq_windows) == Int8[1, -1]
     @test map(fw -> fw.freq, uv.freq_windows) == Float32[1.368e9, 1.432e9]u"Hz"
     # difx2fits of that era spelled the version 'DiFX-1.5.4' — the parser must still place it
-    # below the DiFX 2.1 fixes, which is what makes a PHASE-CAL band of such a file `:values`
+    # below the DiFX 2.1 fixes, which is what makes a PHASE-CAL band of such a file `tone_values_only`
     @test VLBIFiles._corrvers(uv) == "DiFX-1.5.4"
     @test VLBIFiles._difx_version(VLBIFiles._corrvers(uv)) == v"1.5.4" < v"2.1"
     @test_throws "No PHASE-CAL table" phase_cal(uv)
@@ -2654,7 +2648,7 @@ end
 
     # REF_FREQ = 1.668 GHz, BANDFREQ = 0 for both bands, CH_WIDTH = 250 kHz, NO_CHAN = 64, and
     # SIDEBAND = [-1, +1]: channel centres are REF_FREQ + (i - 0.75)·CDELT, so the first channel of
-    # the ascending band sits a quarter channel (62.5 kHz) ABOVE the reference, not on it.
+    # the ascending band sits a quarter channel (62.5 kHz) above the reference, not on it.
     fws = uv.freq_windows
     @test map(fw -> fw.sideband, fws) == Int8[-1, 1]
     @test all(fw -> fw.nchan == 64 && fw.crpix == 0.75f0, fws)
@@ -2706,8 +2700,7 @@ end
         @test issorted(frq)
     end
 
-    # SMA MIR: CH WIDTH < 0 and TOTAL BANDWIDTH < 0 and SIDEBAND = -1. The negative total bandwidth
-    # used to give a negative nchan and throw from `frequencies`.
+    # SMA MIR: CH WIDTH < 0 and TOTAL BANDWIDTH < 0 and SIDEBAND = -1; nchan comes from the magnitudes.
     withfile("misc/sma_masses/Per35.SWARM.1.3mm.s1.lsb.1.151006.uvfits") do p
         fw = only(VLBIFiles.load(VLBIFiles.UVData, p).freq_windows)
         @test fw.sideband == -1
@@ -2734,8 +2727,8 @@ end
         @test issorted(VLBIFiles.frequencies(fw), rev=true)
     end
 
-    # CARMA via casacore: CH WIDTH < 0, SIDEBAND = -1, TOTAL BANDWIDTH > 0. Already read as descending
-    # before the fix -- the rule is OR, not XOR, so it must stay descending.
+    # CARMA via casacore: CH WIDTH < 0, SIDEBAND = -1, TOTAL BANDWIDTH > 0: descending, since the rule
+    # is OR, not XOR.
     withfile("misc/mirsplit.excerpt.UVFITS") do p
         fws = VLBIFiles.load(VLBIFiles.UVData, p).freq_windows
         @test length(fws) == 16
@@ -2750,7 +2743,7 @@ end
 
     # JIVE writes the UV_DATA COMPLEX axis 0-based -- CTYPE1='COMPLEX', MAXIS1=3, CRVAL1=0, CDELT1=1,
     # CRPIX1=1, i.e. coordinate values 0,1,2 -- where VLBA/DiFX writes CRVAL1=1 (values 1,2,3). Memo 114
-    # fixes the ELEMENT ORDER of that axis (real, imaginary, weight), not its coordinate numbering, so
+    # fixes the element order of that axis (real, imaginary, weight), not its coordinate numbering, so
     # the components are identified by position; AIPS FITLD reads both spellings the same way. Both
     # files below are real observations from the EVN archive and cover the two JIVE correlators.
     pn, pe = testdata("jive/n09q2_1_1-shortened.IDI1"), testdata("jive/ep075f_WSRT.IDI1")
@@ -2790,7 +2783,7 @@ end
     # USB partner. Computed from what VLBIFiles returns -- its channel frequencies (which descend
     # within an LSB band) and its per-sideband `_sideband_imsign` (conjugating USB channels). Without
     # the relative sign between sidebands, LSB and USB delays disagree in sign, i.e. the agreement
-    # below becomes its own complement (7 %).
+    # below becomes its own complement.
     sb = map(fw -> fw.sideband, uv.freq_windows)
     tl, tu, cohs = Float64[], Float64[], Float64[]
     for bl in unique(wt.baseline)
@@ -2843,10 +2836,7 @@ end
     using VLBIFiles.FITSIO: FITS, FITSHeader, read_header, get_comment
 
     # RDATE is the epoch the auxiliary tables' TIME columns count from. Memo 114 has every such table
-    # carry it, and every writer but one does — WSRT/DZB (JIVE) writes it in ARRAY_GEOMETRY alone,
-    # where §3.2 makes it mandatory. Taking it from there is exact rather than a guess: on all twelve
-    # FITS-IDI files at hand (difx2fits 1.5.4 through 2.9.0, the VLBA hardware correlator, DZB, SFXC,
-    # e-MERLIN) every table's RDATE equals the ARRAY_GEOMETRY one, verbatim.
+    # carry it; WSRT/DZB (JIVE) writes it in ARRAY_GEOMETRY alone, where §3.2 makes it mandatory.
     uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits"))
     hdr = FITS(testdata("pkg-data/BL146_1.fits")) do f
         rdates = unique(read_header(f[i])["RDATE"] for i in 1:length(f) if haskey(read_header(f[i]), "RDATE"))
@@ -2964,7 +2954,7 @@ end
         if haskey(ENV, "VLBIFILES_DATA")
             false
         else
-            @warn "Skipping a tier-2 testitem: VLBIFILES_DATA is unset, so the raw BK255AQ track (47 GB, too large to publish) at \$VLBIFILES_DATA/tracks/BK255AQ/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.idifits is unavailable"
+            @warn "Skipping a tier-2 testitem: VLBIFILES_DATA is unset, so the raw BK255AQ track (too large to publish) at \$VLBIFILES_DATA/tracks/BK255AQ/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.idifits is unavailable"
             true
         end) begin
     using Dates, Accessors, StructArrays
@@ -2988,8 +2978,8 @@ end
     @test length(ivs) == 347
     @test extrema(iv -> maximum(iv) - minimum(iv), ivs) == (Second(116), Second(284))
 
-    # drop only the source column, carrying the lazy visibility/weight columns by reference: splitting on
-    # gaps alone gives 190, as 157 of the source changes fall within the 1-minute threshold
+    # drop only the source column, carrying the lazy visibility/weight columns by reference: gaps alone
+    # merge the source changes that fall within the 1-minute threshold
     wt_nosource = StructArray(@delete StructArrays.components(wt).source)
     @test length(unique(add_scan_ids(GapBasedScans(), wt_nosource).scan_id)) == 190
 end

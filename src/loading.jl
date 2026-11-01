@@ -1,9 +1,7 @@
 """
     is_fits(src) -> Bool
 
-Whether `src` is a FITS file: its first bytes are the mandatory `SIMPLE  =` card. Content, not a
-file name and not a text marker — a binary header read as text is what a text-marker sniff gets
-wrong.
+Whether `src` is a FITS file: its first bytes are the mandatory `SIMPLE  =` card.
 """
 is_fits(src) = open(io -> startswith(String(read(io, 9)), "SIMPLE  ="), abspath(src))
 

@@ -51,7 +51,7 @@ unpopulated; empty tables are validated from the header alone.
 """
 function _npol(tbl, hdr, what, cols_2)
     haskey(hdr, "NO_POL") ||
-        error("$what has no NO_POL keyword: how many polarizations its numbered columns carry cannot be resolved")
+        error("$what has no NO_POL keyword")
     npol = hdr["NO_POL"]
     npol ∈ (1, 2) || error("$what declares NO_POL=$npol, expected 1 or 2")
     for c in cols_2
@@ -223,10 +223,8 @@ end
 function _lsb_bands(uv::UVData, nband::Integer)
     fws = uv.freq_windows
     length(fws) == nband ||
-        error("the file has $(length(fws)) frequency windows but the table declares NO_BAND=$nband: " *
-              "the per-band sideband cannot be resolved. A file with several FREQUENCY rows (several " *
-              "FREQIDs) reads this way, and multi-FREQID files are a known unsupported case of the " *
-              "auxiliary-table readers")
+        error("the file has $(length(fws)) frequency windows but the table declares NO_BAND=$nband; " *
+              "multi-FREQID files are not supported")
     any(fw -> fw.sideband < 0, fws) || return nothing
     Bool[fw.sideband < 0 for fw in fws]
 end
@@ -250,11 +248,10 @@ function _tone_sideband_ops(lsb, freqs, corrvers, what)
         orders = unique(_tone_order(m[:, b]) for m in freqs)
         order = length(orders) == 1 ? only(orders) : tone_inconsistent
         order === tone_ascending || order === tone_descending ||
-            error("$what band $b is lower-sideband, but its tone frequencies are " *
+            error("$what band $b is lower-sideband with tone frequencies " *
                   (order === tone_inconsistent ?
                        "not consistently monotonic over the table (orders seen: $(join(orders, ", ")))" :
-                       "neither strictly ascending nor strictly descending (row 1: $(freqs[1][:, b]))") *
-                  "; writer convention cannot be resolved")
+                       "neither strictly ascending nor strictly descending (row 1: $(freqs[1][:, b]))"))
         op, undetermined = if order === tone_descending
             (tone_values_and_freqs, false)
         elseif version === nothing && _is_difx_ra(corrvers)
@@ -264,9 +261,7 @@ function _tone_sideband_ops(lsb, freqs, corrvers, what)
         elseif version === nothing
             says = corrvers === nothing ? "no CORRVERS HISTORY card in the primary header" :
                                           "CORRVERS = $corrvers names no release"
-            error("$what band $b is lower-sideband with ascending tone frequencies, and the file does " *
-                  "not identify its correlator version ($says). Such a band means opposite things " *
-                  "depending on the writer, and no table property distinguishes them")
+            error("$what band $b is lower-sideband with ascending tone frequencies of an unknown writer ($says)")
         elseif version < v"2.1"
             (tone_values_only, false)
         else
@@ -479,15 +474,14 @@ function flags(uv::UVData)
     tbl, hdr = _idi_table(uv, "FLAG")
     isblank = map(r -> all(_blank_filled, r), tbl)
     any(isblank) &&
-        @warn("FLAG rows that are entirely blank fill were skipped: an uninitialised placeholder row " *
-              "states no flag", nblank=count(isblank), ntotal=length(tbl), path=uv.path)
+        @warn("FLAG rows that are entirely blank fill were skipped", nblank=count(isblank), ntotal=length(tbl), path=uv.path)
     tbl = DataManipulation.filterview(r -> !all(_blank_filled, r), tbl)
     for (i, r) in enumerate(tbl)
         r.ANTS[1] > 0 && r.ANTS[2] == 0 ||
             error("FLAG row $i has ANTS=$(r.ANTS): only whole-antenna flags are supported")
         all(==(0), r.CHANS) ||
-            error("FLAG row $i is a per-channel flag: CHANS=$(r.CHANS) (BANDS=$(r.BANDS), " *
-                  "PFLAGS=$(r.PFLAGS)); per-channel flag application is required")
+            error("FLAG row $i is a per-channel flag, which is not supported: CHANS=$(r.CHANS) " *
+                  "(BANDS=$(r.BANDS), PFLAGS=$(r.PFLAGS))")
     end
     widened = DataManipulation.filterview(
         r -> !(all(==(1), r.BANDS) && all(==(1), r.PFLAGS)), tbl)

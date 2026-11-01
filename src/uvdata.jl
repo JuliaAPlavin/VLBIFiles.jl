@@ -135,7 +135,7 @@ end
 
 function VLBIData.Antenna(hdu_row::NamedTuple)
     if haskey(hdu_row, :ORBPARM) && !isempty(hdu_row.ORBPARM) && hdu_row.ORBPARM != 0
-        @warn "Antennas with ORBPARM detected, be careful" hdu_row.ORBPARM hdu_row.ANNAME
+        @warn "ORBPARM is ignored: the orbiting antenna is read as fixed at STABXYZ" hdu_row.ORBPARM hdu_row.ANNAME
     end
     # columns the file does not carry are left to Antenna's own defaults
     pol = haskey(hdu_row, :POLTYA) ? (; poltypes=Symbol.((hdu_row.POLTYA, hdu_row.POLTYB))) : (;)
@@ -166,8 +166,7 @@ function AntArray(geom_hdu::TableHDU, array_ix::Integer, antenna_table)
             ats = DataManipulation.filterview(
                 r -> r.ARRAY == array_ix && strip(r.ANNAME) == strip(row.ANNAME), antenna_table)
             isempty(ats) &&
-                error("ARRAY_GEOMETRY antenna $(strip(row.ANNAME)) of array $array_ix has no ANTENNA " *
-                      "table row; Memo 114 has the two tables name the same antennas")
+                error("ARRAY_GEOMETRY antenna $(strip(row.ANNAME)) of array $array_ix has no ANTENNA table row")
             at = first(ats)
             _antenna_fields(r) = (r.ANTENNA_NO, strip(r.POLTYA), strip(r.POLTYB), first(r.POLAA), first(r.POLAB))
             antenna_fields = map(_antenna_fields, ats)
@@ -278,7 +277,7 @@ end
 function _row_stokes(uv::UVData)
     stk = uv.header.stokes
     allequal(a.poltypes for arr in uv.ant_arrays for a in arr.antennas) && return Returns(stk)
-    length(uv.ant_arrays) == 1 || error("Modify poltypes in multi-array UVData is not supported")
+    length(uv.ant_arrays) == 1 || error("antennas with different receptor types are supported in single-array files only")
     slot = VLBIData.feed_slot_map(stk)
     slots = map(eachindex(stk)) do s
         Tuple(@something findfirst(==(s), slot) error("$(stk[s]) is not a correlation of two receptors"))
@@ -321,19 +320,13 @@ end
 """
     uvtable_wide(uv::UVData) -> StructArray
 
-The file's visibility records, one row each, with the record's whole (stokes, channel) matrix kept
-wide: `baseline`, `datetime`, `uvw`, `source`, `source_id`, `visibility`, `weight` (plus `int_time`
-when the file has `INTTIM`). `source` is the source name as a `Symbol`, `source_id` the raw FITS id.
-The two matrices are lazy views into the mmapped data block, keyed by `stokes` and by `freq` — one
-frequency per channel, the bands concatenated in `uv.freq_windows` order.
-
-The `freq` axis is **not sorted**: channels keep the order they have in the file, so within a
-lower-sideband band the frequencies DESCEND (that band is written as a baseband spectrum), making the
-axis non-monotonic across a mixed-sideband file. FITS-IDI values use
-`V = ∫ I(x)e^{+2πiu·x}` through `_sideband_imsign`; UVFITS files remain unchanged.
-
-This differs from AIPS FITLD, which instead reverses the channels of a lower-sideband band so that
-every frequency axis ascends. A consumer that needs monotone frequencies sorts by `freq`.
+The file's visibility records, one row each, with the record's (stokes, channel) matrices kept wide:
+`baseline`, `datetime`, `uvw`, `source` (name as a `Symbol`), `source_id` (raw FITS id), `visibility`,
+`weight`, and `int_time` when the file has `INTTIM`. The matrices are lazy views into the mmapped data,
+keyed by `stokes` and by `freq`: one frequency per channel, bands in `uv.freq_windows` order and channels
+in file order, so a lower-sideband band descends (unlike AIPS FITLD, which reverses it); sort by `freq`
+where monotone frequencies are needed. FITS-IDI values are put on the `V = ∫ I(x)e^{+2πiu·x}` convention;
+UVFITS values are kept as stored.
 """
 function uvtable_wide(uv::UVData)
     FITS(uv.path) do fits
@@ -382,7 +375,7 @@ end
 function _assert_single_source_uvfits(uv, fits)
     h = read_header(GroupedHDU(fits.fitsfile, 1))
     any(i -> h["PTYPE$i"] == "SOURCE", 1:h["PCOUNT"]) &&
-        error("UVFITS file carries a per-row SOURCE random parameter (multi-source format), which is not supported: $(uv.path)")
+        error("multi-source UVFITS (a per-row SOURCE random parameter) is not supported: $(uv.path)")
 end
 
 function _sources_fitsidi(fits)

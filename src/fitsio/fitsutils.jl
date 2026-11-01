@@ -40,7 +40,7 @@ function axis_dict(fh::FITSHeader, ctype)
     ind = axis_ind(fh, ctype)
     re = (@oget fh["XTENSION"]) == "BINTABLE" ?
         Regex("^(MAXIS|CTYPE|CDELT|CRPIX|CRVAL)$(ind)\$") :  # fits idi / bintables in general
-        Regex("^([A-Z]+)$(ind)\$")  # uvfits, also hardcode whitelist?
+        Regex("^([A-Z]+)$(ind)\$")  # uvfits
     matching_cards = [match(re, k)[1] => v for (k, v) in pairs(fh) if occursin(re, k)]
     return Dict(matching_cards)
 end
