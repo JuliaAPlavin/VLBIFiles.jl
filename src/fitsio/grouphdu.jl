@@ -123,12 +123,7 @@ function _mmap_groupedhdu_context(hdu::GroupedHDU)
     group_bytes = (pcount + data_nelem) * elem_size
 
     addr = _fits_get_hduaddr(hdu.fitsfile)
-    io = open(filepath, "r")
-    data = Mmap.mmap(io, Vector{UInt8})
-    close(io)
-    ccall(:madvise, Cint, (Ptr{UInt8}, Csize_t, Cint), pointer(data), length(data), 2)  # MADV_SEQUENTIAL
-
-    return MmapGroupContext(data, addr.datastart, group_bytes,
+    return MmapGroupContext(_mmap_sequential(filepath), addr.datastart, group_bytes,
                             pcount, elem_size, Int(data_nelem), Int(ngroups))
 end
 

@@ -121,6 +121,13 @@ end
     @inbounds dest[idx] = col[idx]
 end
 
+# The whole file, mapped read-only and advised for one sequential pass.
+function _mmap_sequential(filepath)
+    data = open(io -> Mmap.mmap(io, Vector{UInt8}), filepath)
+    Mmap.madvise!(data, Mmap.MADV_SEQUENTIAL)
+    data
+end
+
 const WILLNEED_PIECE = 128 * 1024   # ≤ what one WILLNEED call reads: Linux's default readahead window, macOS's 1 MiB
 
 # Ask the OS to read `bytes` of the mapping `data` ahead: Linux needs a page-aligned start, and one call reads at
@@ -226,11 +233,5 @@ function _mmap_table_context(hdu::TableHDU)
     computed_row_bytes = sum(_column_byte_width(hdu.fitsfile, c) for c in 1:ncols)
     computed_row_bytes == row_bytes || error("computed column byte widths disagree with NAXIS1")
 
-    io = open(filepath, "r")
-    data = Mmap.mmap(io, Vector{UInt8})
-    close(io)
-
-    ccall(:madvise, Cint, (Ptr{UInt8}, Csize_t, Cint), pointer(data), length(data), 2) # MADV_SEQUENTIAL=2
-
-    return MmapTableContext(filepath, data, addr.datastart, row_bytes, nrows)
+    return MmapTableContext(filepath, _mmap_sequential(filepath), addr.datastart, row_bytes, nrows)
 end
