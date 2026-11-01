@@ -343,6 +343,23 @@ end
 
 ICRSCoords(uv::UVData) = ICRSCoords(uv.header)
 
+"A FITS-IDI record's epoch: `DATE` (Julian date of its day's 0h) plus `TIME` (days)."
+_idi_record_datetime(date, time) = julian_day(date + time)
+
+"""
+    time_range(uv::UVData) -> ClosedInterval{DateTime}
+
+The epochs of the first and last visibility record of a FITS-IDI file: two records read, not the table. That is
+the observed time range of a time-sorted file; [`uvtable_wide`](@ref) warns when the rows are not time-sorted.
+"""
+function time_range(uv::UVData)
+    FITS(uv.path) do fits
+        cols = lazycolumntable(unique_hdu(fits, "UV_DATA"))
+        epoch(i) = _idi_record_datetime(cols.DATE[i], cols.TIME[i])
+        epoch(firstindex(cols.DATE)) .. epoch(lastindex(cols.DATE))
+    end
+end
+
 """
     sources(uv::UVData) -> Dictionary
 
@@ -428,7 +445,7 @@ function _widetable_fitsidi(uv, fits)
     # Materialize scalar metadata in one read; keep array columns lazy.
     meta = materialize_columns(delete(cols, @o _.FLUX _.WEIGHT))
     baseline  = map(b -> Baseline_from_fits(b, uv.ant_arrays), meta.BASELINE)
-    datetime  = julian_day.(meta.DATE .+ meta.TIME)
+    datetime  = _idi_record_datetime.(meta.DATE, meta.TIME)
     uvw       = _decode_uvw(meta)
     # Writers use either SOURCE_ID or SOURCE for the same field.
     source_id = Int.(@oget meta.SOURCE_ID meta.SOURCE)

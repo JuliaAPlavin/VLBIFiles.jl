@@ -1359,6 +1359,21 @@ end
     @test VLBIFiles.Baseline_from_fits(Float32(266.02), uv.ant_arrays) === Baseline((:BR, :SC))  # array 3, ant 10
 end
 
+@testitem "time_range" tags=[:external_data] setup=[TestData] begin
+    using Dates
+    for f in ["vlba-difx/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.excerpt.idifits",
+              "vlba-difx/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.excerpt.idifits",
+              "jive/ep075f_WSRT.IDI1"]
+        uv = VLBIFiles.load(VLBIFiles.UVData, testdata(f))
+        ts = uvtable_wide(uv).datetime
+        @test issorted(ts)
+        @test VLBIFiles.time_range(uv) == first(ts)..last(ts)
+    end
+    @test VLBIFiles.time_range(VLBIFiles.load(VLBIFiles.UVData, testdata("vlba-difx/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.excerpt.idifits"))) ==
+          DateTime(2011, 12, 12, 1, 50, 48)..DateTime(2011, 12, 13, 1, 50, 11)
+    @test_throws "0 HDUs named UV_DATA" VLBIFiles.time_range(VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits")))
+end
+
 @testitem "grouphdu double BSCALE/BZERO scaling" tags=[:external_data] setup=[TestData] begin
     using VLBIFiles: FITSIO, GroupedHDU
     using VLBIFiles.FITSIO: FITS, read_header, fits_movabs_hdu, fits_get_img_size, fits_assert_ok, libcfitsio
