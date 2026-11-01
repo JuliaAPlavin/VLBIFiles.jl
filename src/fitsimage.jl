@@ -42,23 +42,23 @@ function image_named_axiskeys(fh::FITSHeader)
     (; ra, dec)
 end
 
+# The RA and Dec pixel steps, in degrees.
+_pixel_cdelts(fi::FitsImage) = (axis_dict(fi.header, r"RA-+SIN")["CDELT"], axis_dict(fi.header, r"DEC-+SIN")["CDELT"])
+
 function pixel_size(fi::FitsImage)
-    ra_step  = axis_dict(fi.header, r"RA-+SIN")["CDELT"] |> abs
-    dec_step = axis_dict(fi.header, r"DEC-+SIN")["CDELT"] |> abs
+    ra_step, dec_step = abs.(_pixel_cdelts(fi))
     @assert ra_step == dec_step
     return ra_step * u"°" .|> u"mas"
 end
 
 function pixel_steps(fi::FitsImage)
-    ra_step  = axis_dict(fi.header, r"RA-+SIN")["CDELT"]
-    dec_step = axis_dict(fi.header, r"DEC-+SIN")["CDELT"]
+    ra_step, dec_step = _pixel_cdelts(fi)
     @assert abs(ra_step) == abs(dec_step)
     return SVector(ra_step, dec_step) .* u"°" .|> u"mas"
 end
 
 function pixel_area(fi::FitsImage)
-    ra_step  = axis_dict(fi.header, r"RA-+SIN")["CDELT"] |> abs
-    dec_step = axis_dict(fi.header, r"DEC-+SIN")["CDELT"] |> abs
+    ra_step, dec_step = abs.(_pixel_cdelts(fi))
     return (ra_step * u"°" .|> u"mas") * (dec_step * u"°" .|> u"mas")
 end
 
