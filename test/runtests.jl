@@ -219,8 +219,9 @@ end
     mod = VLBIFiles.load(MultiComponentModel, testdata("pkg-data/map.fits"))
     @test length(components(mod)) == 361
     @test sum(flux, components(mod)) ≈ 0.038659f0u"Jy"
-    @test mean(first ∘ coords, components(mod)) ≈ -0.913573508654587u"mas"
-    @test mean(last ∘ coords, components(mod)) ≈ 8.145706523588233u"mas"
+    # positions are the file's Float32, averaged in Float32
+    @test mean(first ∘ coords, components(mod)) ≈ -0.913573508654587u"mas"  rtol=1e-6
+    @test mean(last ∘ coords, components(mod)) ≈ 8.145706523588233u"mas"  rtol=1e-6
 
     @test VLBIFiles.load(MultiComponentModel, VLBIFiles.load(testdata("pkg-data/map.fits"))) == mod
 end
@@ -270,7 +271,7 @@ end
     @test VLBIFiles.image_stored(KeyedArray, img)(0, 0) ≈ 0.021357307f0
 
     @test VLBIFiles.image_clean(img; beam=nativebeam)(SVector(0,0)) ≈ 0.021302195437816945
-    @test VLBIFiles.image_clean(img; beam=nativebeam)(SVector(3,0)u"mas") ≈ 0.0003380008663429093
+    @test VLBIFiles.image_clean(img; beam=nativebeam)(SVector(3,0)u"mas") ≈ 0.0003380008663429093  rtol=1e-6  # Float32 component positions
     @test VLBIFiles.image_clean(img; beam=newbeam)(SVector(3,0)u"mas") ≈ 0.02823164807298988
     xy = rand(SVector{2,Float64})u"mas"
     @test VLBIFiles.image_clean(img)(xy) == VLBIFiles.image_clean(img; beam=nativebeam)(xy)
@@ -1361,6 +1362,7 @@ end
 
 @testitem "time_range" tags=[:external_data] setup=[TestData] begin
     using Dates
+    using VLBIFiles.IntervalSets
     for f in ["vlba-difx/VLBA_BL178AC_bl178ac_BIN0_SRC0_0_111228T171125.excerpt.idifits",
               "vlba-difx/VLBA_BK255AQ_bk255aq_BIN0_SRC0_0_260127T224017.excerpt.idifits",
               "jive/ep075f_WSRT.IDI1"]
