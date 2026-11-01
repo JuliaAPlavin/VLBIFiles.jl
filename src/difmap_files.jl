@@ -78,11 +78,11 @@ function load(::Type{MultiComponentModel}, src, ::CleanComponents)
             rowtable |>
             map() do c
                 ctype = get(c, Symbol("TYPE OBJ"), 0)
-                common = (flux = c.FLUX*u"Jy", coords=SVector(c.DELTAX, c.DELTAY) * 3.6e6u"mas")
+                common = (flux = c.FLUX*u"Jy", coords = SVector(c.DELTAX, c.DELTAY) * u"°" .|> u"mas")
                 if ctype == 0
                     Point(; common...)
                 elseif ctype == 1
-                    σ_major = InterferometricModels.fwhm_to_σ(c.var"MAJOR AX") * 3.6e6u"mas"
+                    σ_major = InterferometricModels.fwhm_to_σ(c.var"MAJOR AX" * u"°" |> u"mas")
                     if c.var"MAJOR AX" == c.var"MINOR AX"
                         CircularGaussian(; common..., σ=σ_major)
                     else
