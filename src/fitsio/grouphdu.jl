@@ -110,10 +110,7 @@ function _mmap_groupedhdu_context(hdu::GroupedHDU)
     # Lazy DATA access does not apply BSCALE/BZERO.
     bscale = Float64(get(h, "BSCALE", 1.0))
     bzero  = Float64(get(h, "BZERO",  0.0))
-    (bscale == 1.0 && bzero == 0.0) || throw(ArgumentError(
-        "Random-groups data BSCALE=$bscale, BZERO=$bzero — non-trivial scaling " *
-        "on the data array is not supported by lazycolumntable(::GroupedHDU). " *
-        "Fall back to the eager Base.read(hdu) path for this file."))
+    @assert bscale == 1.0 && bzero == 0.0 "Random-groups data BSCALE=$bscale, BZERO=$bzero: non-trivial scaling is not supported"
 
     pcount = h["PCOUNT"]
     ngroups = h["GCOUNT"]

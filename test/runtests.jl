@@ -1378,7 +1378,7 @@ end
     result_mod = read(hdu_mod)
     # The lazy path does not scale the data array, so it must refuse this file rather than hand back
     # raw values: it is the only reader of BSCALE/BZERO (the eager path lets CFITSIO's ffgpve scale).
-    @test_throws "non-trivial scaling" VLBIFiles.lazycolumntable(GroupedHDU(f_mod2.fitsfile, 1))
+    @test_throws AssertionError VLBIFiles.lazycolumntable(GroupedHDU(f_mod2.fitsfile, 1))
     close(f_mod2)
     rm(tmpfile)
 
