@@ -33,7 +33,7 @@ import SkyCoords: ICRSCoords
 
 export uvtable, uvw_wavelengths, uvtable_wide, sources, coherencymatrices, prefetch!,
     interferometer_model, model_comps, calc_table, phase_cal, system_temperature,
-    gain_curve, weather, flags
+    gain_curve, GainCurve, weather, flags
 
 """
     prefetch!(col, rows::AbstractVector{<:Integer})

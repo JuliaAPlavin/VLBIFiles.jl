@@ -1954,7 +1954,7 @@ end
     @test length(gc) == 10
     @test gc.dpfu_1[1] ≈ fill(0.118, 4)u"K/Jy"  rtol=1e-6
     @test gc.dpfu_2[1] ≈ fill(0.116, 4)u"K/Jy"  rtol=1e-6
-    @test gc.nterm_1[1] == fill(1, 4) && gc.gain_1[1][:, 1] == [1, 0, 0, 0, 0, 0]
+    @test gc.gain_1[1][1].coeffs == [1, 0, 0, 0, 0, 0] && gc.gain_1[1][1].zenith_angle
 
     w = weather(uv)
     @test length(w) == 70
@@ -2070,8 +2070,11 @@ end
     @test length(gc) == 10
     @test gc.dpfu_1[1][1] ≈ 0.112u"K/Jy"  rtol=1e-6
     @test gc.dpfu_2[1][1] ≈ 0.108u"K/Jy"  rtol=1e-6
-    @test gc.gain_1[1][:, 1] ≈ [1.0, -0.0005401, 0, 0, 0, 0]  rtol=1e-6
-    @test gc.gain_1[9][:, 1] ≈ [1.0, -0.0001604, 0, 0, 0, 0]  rtol=1e-6
+    @test gc.gain_1[1][1].coeffs ≈ [1.0, -0.0005401, 0, 0, 0, 0]  rtol=1e-6
+    @test gc.gain_1[9][1].coeffs ≈ [1.0, -0.0001604, 0, 0, 0, 0]  rtol=1e-6
+    # Y_TYP = 2: the polynomial is in zenith angle, so the curve is 1 at the zenith and falls toward the horizon
+    @test gc.gain_1[1][1](π / 2) == 1
+    @test gc.gain_1[1][1](deg2rad(30)) ≈ 1 - 0.0005401 * 60  rtol=1e-6
 
     w = weather(uv)
     @test length(w) == 2858
@@ -2205,10 +2208,22 @@ end
     @test tsv.tsys_1[1] ≈ [56.566113, 58.806274]u"K"  rtol=1e-6
 
     gcv = gain_curve(uvv)
-    @test length(gcv) == 4 && !hasproperty(gcv, :dpfu_2) && !hasproperty(gcv, :nterm_2)
+    @test length(gcv) == 4 && !hasproperty(gcv, :dpfu_2) && !hasproperty(gcv, :gain_2)
     @test gcv.antenna_no == [1, 2, 3, 6]   # BR, HN, NL and SC: the stations with a curve
     @test gcv.dpfu_1[1] ≈ fill(0.128, 2)u"K/Jy"  rtol=1e-6
-    @test gcv.nterm_1[1] == fill(1, 2) && gcv.gain_1[1][:, 1] == [1, 0, 0, 0, 0, 0]
+    @test gcv.gain_1[1][1].coeffs == [1, 0, 0, 0, 0, 0]
+end
+
+@testitem "GainCurve: the variable is Y_TYP's, coefficients past NTERM are dropped, X_TYP must be 0" begin
+    using VLBIFiles: GainCurve
+    using StaticArrays
+    c = SVector{4,Float32}(0.5, 0.01, 7, 9)
+    za = GainCurve(c, 2, 0, 2)
+    el = GainCurve(c, 2, 0, 1)
+    @test za.coeffs == [0.5f0, 0.01f0, 0, 0] && za.zenith_angle && !el.zenith_angle
+    @test za(deg2rad(30)) ≈ 0.5 + 0.01 * 60 && el(deg2rad(30)) ≈ 0.5 + 0.01 * 30
+    @test_throws "X_TYP 4" GainCurve(c, 2, 4, 2)
+    @test_throws "Y_TYP 3" GainCurve(c, 2, 0, 3)
 end
 
 @testitem "CORRVERS parsing (unit)" begin

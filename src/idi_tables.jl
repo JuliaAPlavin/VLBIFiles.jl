@@ -382,18 +382,38 @@ function system_temperature(uv::UVData)
 end
 
 """
+    GainCurve
+
+One band's GAIN_CURVE polynomial: an antenna's relative gain, multiplying its DPFU, as a polynomial in
+elevation or in zenith angle, both in degrees. `curve(el)` evaluates it at elevation `el` [rad].
+"""
+struct GainCurve{N,T}
+    coeffs::SVector{N,T}
+    zenith_angle::Bool
+end
+
+(c::GainCurve)(el::Real) = evalpoly(c.zenith_angle ? 90 - rad2deg(el) : rad2deg(el), c.coeffs)
+
+# One band's polynomial: the variable is Y_TYP's (1 elevation, 2 zenith angle; X_TYP 0 = no other
+# dependence, FITS-IDI convention §11.3.2), and coefficients past NTERM do not enter it.
+function GainCurve(coeffs::SVector{N}, nterm::Integer, x_typ::Integer, y_typ::Integer) where {N}
+    x_typ == 0 || error("GAIN_CURVE X_TYP $x_typ is not supported (0 = a polynomial in elevation or zenith angle alone)")
+    y_typ in (1, 2) || error("GAIN_CURVE Y_TYP $y_typ is not supported (1 = elevation, 2 = zenith angle, in degrees)")
+    GainCurve(SVector(ntuple(t -> t ≤ nterm ? coeffs[t] : zero(coeffs[t]), Val(N))), y_typ == 2)
+end
+
+"""
     gain_curve(uv::UVData) -> StructArray
 
 Antenna gain curves from `GAIN_CURVE`: one row per antenna.
 
-Columns: `antenna_no`, `dpfu_1/2` (sensitivity, one per band, per polarization),
-`gain_1/2` (`[coefficient, band]` polynomial coefficients of the relative gain), `nterm_1/2`
-(number of coefficients actually used, per band) and `x_typ_1/2`, `y_typ_1/2` (what the polynomial
-is a function of, per band). The `*_2` columns exist only when the table declares `NO_POL = 2` — a
-single-polarization file returns the `*_1` ones alone (`hasproperty(gc, :dpfu_2)` is the test).
+Columns: `antenna_no`, `dpfu_1/2` (sensitivity, one per band, per polarization) and `gain_1/2` (one
+[`GainCurve`](@ref) per band, per polarization). The `*_2` columns exist only when the table declares
+`NO_POL = 2` — a single-polarization file returns the `*_1` ones alone (`hasproperty(gc, :dpfu_2)` is the
+test).
 
-Only polynomial curves (`TYPE = 2`) are supported; tabulated ones live in `X_VAL`/`Y_VAL`, which
-this reader does not expose.
+Only polynomial curves (`TYPE = 2`) in elevation or zenith angle (`Y_TYP = 1, 2`, `X_TYP = 0`) are
+supported; tabulated ones live in `X_VAL`/`Y_VAL`, which this reader does not expose.
 """
 function gain_curve(uv::UVData)
     tbl, hdr = _idi_table(uv, "GAIN_CURVE")
@@ -403,16 +423,14 @@ function gain_curve(uv::UVData)
     npol == 2 && _check_length(tbl.GAIN_2, ntab * nband, "GAIN_CURVE GAIN_2")
     all(t -> all(==(2), t), tbl.TYPE_1) && (npol == 1 || all(t -> all(==(2), t), tbl.TYPE_2)) ||
         error("GAIN_CURVE has entries with TYPE ≠ 2; only polynomial gain curves are supported")
+    curves(gain, nterm, xt, yt) = map(eachcol(SMatrix{ntab,nband,Float32}(gain)), SVector{nband}(nterm),
+                                      SVector{nband}(xt), SVector{nband}(yt)) do c, n, x, y
+        GainCurve(SVector{ntab}(c), n, x, y)
+    end
     StructArray((;
         antenna_no = Int.(tbl.ANTENNA_NO),
-        nterm_1 = map(SVector{nband,Int}, tbl.NTERM_1),
-        (npol == 2 ? (; nterm_2 = map(SVector{nband,Int}, tbl.NTERM_2)) : (;))...,
-        x_typ_1 = map(SVector{nband,Int}, tbl.X_TYP_1),
-        (npol == 2 ? (; x_typ_2 = map(SVector{nband,Int}, tbl.X_TYP_2)) : (;))...,
-        y_typ_1 = map(SVector{nband,Int}, tbl.Y_TYP_1),
-        (npol == 2 ? (; y_typ_2 = map(SVector{nband,Int}, tbl.Y_TYP_2)) : (;))...,
-        gain_1 = map(SMatrix{ntab,nband,Float32}, tbl.GAIN_1),
-        (npol == 2 ? (; gain_2 = map(SMatrix{ntab,nband,Float32}, tbl.GAIN_2)) : (;))...,
+        gain_1 = map(curves, tbl.GAIN_1, tbl.NTERM_1, tbl.X_TYP_1, tbl.Y_TYP_1),
+        (npol == 2 ? (; gain_2 = map(curves, tbl.GAIN_2, tbl.NTERM_2, tbl.X_TYP_2, tbl.Y_TYP_2)) : (;))...,
         dpfu_1 = map(SVector{nband,Float32}, tbl.SENS_1) .* u"K/Jy",
         (npol == 2 ? (; dpfu_2 = map(SVector{nband,Float32}, tbl.SENS_2) .* u"K/Jy") : (;))...,
     ))
