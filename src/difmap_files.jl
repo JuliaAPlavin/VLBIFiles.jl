@@ -59,14 +59,13 @@ function load(::Type{MultiComponentModel}, src, ::DifmapModel)
     end
 end
 
+# The newest version (EXTVER) of table `extname`; the last one on a tie.
 function _last_hdu(f::FITS, extname)
     best_hdu = nothing
     best_ver = -1
-    for i in 1:length(f)
-        FITSIO.fits_movabs_hdu(f.fitsfile, i)
-        FITSIO.fits_try_read_extname(f.fitsfile) == extname || continue
-        ver = get(read_header(f[i]), "EXTVER", 0)
-        ver >= best_ver && (best_hdu = f[i]; best_ver = ver)
+    for hdu in hdus_named(f, extname)
+        ver = get(read_header(hdu), "EXTVER", 0)
+        ver >= best_ver && (best_hdu = hdu; best_ver = ver)
     end
     best_hdu
 end

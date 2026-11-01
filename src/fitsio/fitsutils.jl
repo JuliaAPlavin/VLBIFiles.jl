@@ -5,9 +5,12 @@ function name(hdu::FITSIO.HDU)
     return fits_try_read_extname(hdu.fitsfile)
 end
 
+"All HDUs of `fits` named `extname`, in file order."
+hdus_named(fits::FITS, extname::AbstractString) = [fits[i] for i in 1:length(fits) if name(fits[i]) == extname]
+
 # Named access returns the first matching HDU, which would silently truncate repeated tables.
 function unique_hdu(fits::FITS, extname::AbstractString)
-    n = count(i -> name(fits[i]) == extname, 1:length(fits))
+    n = length(hdus_named(fits, extname))
     n == 1 || error("$n HDUs named $extname in $(fits.filename); expected exactly one")
     fits[extname]
 end

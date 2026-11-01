@@ -8,7 +8,7 @@ _idi_seconds(days) = Float64.(days) .* u"d" .|> u"s"
 function _reference_date(uv::UVData, hdr::FITSHeader)
     haskey(hdr, "RDATE") && return parse_fits_date(hdr["RDATE"])
     dates = FITS(uv.path) do fits
-        hdrs = [read_header(fits[i]) for i in 1:length(fits) if name(fits[i]) == "ARRAY_GEOMETRY"]
+        hdrs = map(read_header, hdus_named(fits, "ARRAY_GEOMETRY"))
         isempty(hdrs) && error("no ARRAY_GEOMETRY table supplies the missing RDATE in $(uv.path)")
         all(h -> haskey(h, "RDATE"), hdrs) ||
             error("an ARRAY_GEOMETRY table has no RDATE in $(uv.path)")

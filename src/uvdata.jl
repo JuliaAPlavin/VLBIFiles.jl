@@ -516,8 +516,7 @@ function load(::Type{UVData}, path)
 
         antenna_table = haskey(fits, "ANTENNA") ? StructArrays.fromtable(unique_hdu(fits, "ANTENNA")) : nothing
         geom_name = haskey(fits, "AIPS AN") ? "AIPS AN" : "ARRAY_GEOMETRY"
-        geom_hdus = [fits[i] for i in 1:length(fits) if name(fits[i]) == geom_name]
-        ant_arrays = AntArray[AntArray(hdu, i, antenna_table) for (i, hdu) in enumerate(geom_hdus)]
+        ant_arrays = AntArray[AntArray(hdu, i, antenna_table) for (i, hdu) in enumerate(hdus_named(fits, geom_name))]
 
         UVData(; path, header, freq_windows, ant_arrays)
     end
