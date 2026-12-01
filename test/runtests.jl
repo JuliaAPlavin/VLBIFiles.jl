@@ -1284,6 +1284,20 @@ end
     @test_throws ArgumentError frequency(fw, :unsupported)
 end
 
+@testitem "single frequency setup (unit)" begin
+    using Unitful
+    fw(id) = VLBIFiles.FrequencyWindow(id, 1, 8f9u"Hz", 8f6u"Hz", 4, 1, 1f0)
+    uv(ids...) = (; path = "x.fits", freq_windows = map(fw, ids))
+    ok(file, rows) = VLBIFiles._assert_single_setup(file, rows) === nothing
+
+    @test ok(uv(1, 1), nothing)          # no per-row setup column
+    @test ok(uv(2, 2), Int32[2, 2])      # FITS-IDI FREQID
+    @test ok(uv(1), Float32[1, 1])       # UVFITS FREQSEL is a float random parameter
+    @test_throws "got 2 distinct values" VLBIFiles._assert_single_setup(uv(1, 2), nothing)
+    @test_throws "rows use frequency setups" VLBIFiles._assert_single_setup(uv(1), Float32[1, 2])
+    @test_throws "rows use frequency setups" VLBIFiles._assert_single_setup(uv(2), Int32[2, 1])
+end
+
 @testitem "combine_windows contiguous" begin
     using Unitful
     FW = VLBIFiles.FrequencyWindow

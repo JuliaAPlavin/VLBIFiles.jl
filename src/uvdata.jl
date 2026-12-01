@@ -250,7 +250,7 @@ function read_freqs(uvh, fq_table; crpix)
             # AIPS may encode sideband in CH_WIDTH instead of SIDEBAND.
             sideband = ch_width < 0 || r.SIDEBAND < 0 ? -1 : +1
             FrequencyWindow(;
-                freqid=(@oget fq_row.FREQID 1),
+                freqid=(@something (@oget fq_row.FREQID fq_row.FRQSEL) error("frequency table has neither FREQID nor FRQSEL")),
                 ix,
                 freq=ref_freq + curfreq * u"Hz",
                 width=abs(total_bw) * u"Hz",
@@ -408,6 +408,14 @@ _layout(uv) = (length(uv.header.stokes),
                uniqueonly(fw.nchan for fw in uv.freq_windows),
                length(uv.freq_windows))
 
+# `freq_windows` describe one frequency setup; every row must use it.
+function _assert_single_setup(uv, row_setup)
+    setup = uniqueonly(fw.freqid for fw in uv.freq_windows)
+    isnothing(row_setup) || all(==(setup), row_setup) ||
+        error("rows use frequency setups $(unique(row_setup)) but $(uv.path) defines only $setup")
+    return nothing
+end
+
 # Blank FITS-IDI unit cards imply seconds.
 function _assert_seconds(fh, ks)
     accepted = ("SECONDS", "SECOND", "S", "SEC")
@@ -443,7 +451,6 @@ _embedded_weights(col, n_complex, n_stokes, n_total, frq) =
     mapview(nd -> KeyedArray(FitsWMatrixEmb(keyless_unname(nd), n_complex, n_stokes, n_total); stokes=axiskeys(nd, :STOKES), freq=frq), col)
 
 function _widetable_fitsidi(uv, fits)
-    length(unique(fw.freqid for fw in uv.freq_windows)) == 1 || error("multi-FREQID files not supported")
     hdu  = unique_hdu(fits, "UV_DATA")
     fh   = read_header(hdu)
     cols = lazycolumntable(hdu)                             # FLUX/WEIGHT remain faithful N-D KeyedArray columns
@@ -454,6 +461,7 @@ function _widetable_fitsidi(uv, fits)
     n_complex = fh["MAXIS1"]
     # Materialize scalar metadata in one read; keep array columns lazy.
     meta = materialize_columns(delete(cols, @o _.FLUX _.WEIGHT))
+    _assert_single_setup(uv, @oget meta.FREQID)
     baseline  = map(b -> Baseline_from_fits(b, uv.ant_arrays), meta.BASELINE)
     datetime  = _idi_record_datetime.(meta.DATE, meta.TIME)
     uvw       = _decode_uvw(meta)
@@ -482,6 +490,7 @@ function _widetable_uvfits(uv, fits)
     n_complex == 3 || error("UVFITS COMPLEX axis NAXIS2=$n_complex; only embedded-weight files (NAXIS2=3) are supported")
     # Materialize scalar metadata in one read; keep DATA lazy.
     meta = materialize_columns(delete(cols, @o _.DATA))
+    _assert_single_setup(uv, @oget meta.FREQSEL)
     baseline  = map(b -> Baseline_from_fits(b, uv.ant_arrays), meta.BASELINE)
     date2     = haskey(meta, :_DATE) ? meta._DATE : 0
     # Preserve precision when summing the two-word Julian date.
