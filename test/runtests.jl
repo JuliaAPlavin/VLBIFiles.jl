@@ -1676,19 +1676,66 @@ end
     @test_logs (:warn, r"narrow uvtable drops source identity") match_mode=:any uvtable(uv)
 end
 
-@testitem "multi-source UVFITS refused" tags=[:external_data] setup=[TestData] begin
-    # OBJECT='MULTI' plus a per-row SOURCE random parameter. Neither those ids nor the AIPS SU table
-    # naming them are read, so the reader refuses instead of stamping one fabricated name on every row.
-    for rel in ("misc/mirsplit.excerpt.UVFITS",
-                "misc/05BBA01_VENUS22.LTA_LL.1FITS.excerpt.fits",
-                "misc/05BBA01_VENUS22.LTB_LL.1FITS.excerpt.fits")
+@testitem "multi-source UVFITS" tags=[:external_data] setup=[TestData] begin
+    # The per-row SOURCE parameter indexes the AIPS SU catalogue; OBJECT is only a file label.
+    using SkyCoords: ICRSCoords
+    using Unitful, UnitfulAngles
+    refused = "multi-source UVFITS has per-source phase centres"
+
+    # casacore writes RA in (-180°, 180°]
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("misc/mirsplit.excerpt.UVFITS"))
+    @test uv.header.object == "MULTI"
+    srcs = VLBIFiles.sources(uv)
+    @test collect(keys(srcs)) == [1]
+    @test srcs[1].name == Symbol("3C454.3")
+    @test srcs[1].coords ≈ ICRSCoords(343.4906166666665u"°", 16.148211388888914u"°") atol=1e-12
+    wt = VLBIFiles.uvtable_wide(uv)
+    @test length(wt) == 3983
+    @test unique(zip(wt.source_id, wt.source)) == [(1, Symbol("3C454.3"))]
+    @test_throws refused ICRSCoords(uv; kind=:crval)
+
+    # the catalogue lists 4 sources; these excerpts' rows observe source 1 only
+    for rel in ("misc/05BBA01_VENUS22.LTA_LL.1FITS.excerpt.fits", "misc/05BBA01_VENUS22.LTB_LL.1FITS.excerpt.fits")
         uv = VLBIFiles.load(VLBIFiles.UVData, testdata(rel))
         @test uv.header.object == "MULTI"
-        msg = "multi-source UVFITS (a per-row SOURCE random parameter)"
-        @test_throws msg VLBIFiles.uvtable_wide(uv)
-        @test_throws msg uvtable(uv)
-        @test_throws msg VLBIFiles.sources(uv)   # same refusal, not a fabricated :MULTI catalogue
+        srcs = VLBIFiles.sources(uv)
+        @test collect(keys(srcs)) == 1:4
+        @test [s.name for s in srcs] == Symbol.(["3C48", "0318+164", "VENUS-22", "3C147"])
+        @test srcs[3].coords ≈ ICRSCoords(44.673778440733024u"°", 19.70048014302835u"°") atol=1e-12
+        wt = VLBIFiles.uvtable_wide(uv)
+        @test length(wt) == 19112
+        @test unique(zip(wt.source_id, wt.source)) == [(1, Symbol("3C48"))]
+        @test_throws refused ICRSCoords(uv; kind=:crval)
     end
+
+    # names come from the catalogue even when OBJECT names the source differently
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("misc/sma_masses/Per35.SWARM.1.3mm.s1.lsb.1.151006.uvfits"))
+    @test uv.header.object == "Per35"
+    src = only(VLBIFiles.sources(uv))
+    @test src.name == :PER35
+    @test src.coords ≈ ICRSCoords(52.154542207717896u"°", 31.225194931030273u"°") atol=1e-12
+    @test_throws refused ICRSCoords(uv; kind=:crval)
+end
+
+@testitem "source catalogue helpers (unit)" begin
+    using Unitful
+    uv = (; path = "x.fits", freq_windows = [VLBIFiles.FrequencyWindow(1, 1, 8f9u"Hz", 8f6u"Hz", 4, 1, 1f0)])   # 2 MHz channels
+    ok(rows) = VLBIFiles._assert_negligible_freqoff(rows, uv) === nothing
+    @test ok((; FREQOFF = [[0.0, 0.0], [0.0, 0.0]]))
+    @test ok((; FREQOFF = [[-1.0609978955e-314, 0.0]]))   # subnormal writer residue
+    @test ok((; FREQOFF = [0.0, 0.0]))                     # one band: a scalar per source
+    @test ok((; SOURCE = ["A"]))                           # no FREQOFF column
+    @test_throws "per-source frequency offsets are not supported" ok((; FREQOFF = [[0.0, 2e3]]))
+
+    srcs = VLBIFiles.Dictionaries.dictionary([1 => (; name = :A), 3 => (; name = :B)])
+    @test VLBIFiles._row_sources(srcs, [3, 1, 3], uv) == [:B, :A, :B]
+    @test_throws "source id 2, absent" VLBIFiles._row_sources(srcs, [1, 2], uv)
+end
+
+@testitem "FITS-IDI subnormal FREQOFF" tags=[:external_data] setup=[TestData] begin
+    # FREQOFF = -1.06e-314 Hz here: physically zero, so the catalogue reads
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("vsop/v050c.fits.1-8"))
+    @test only(VLBIFiles.sources(uv)).name == Symbol("1011+496")
 end
 
 @testitem "coherencymatrices" tags=[:external_data] setup=[TestData] begin

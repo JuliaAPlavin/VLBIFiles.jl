@@ -346,7 +346,8 @@ The equinox is not read: positions are taken as ICRS. FITS-IDI positions are per
 function ICRSCoords(uv::UVData; kind::Symbol)
     (@oget uv.header.fits["GROUPS"]) == true ||
         throw(ArgumentError("header positions are read from random-groups UVFITS only, use sources(uv): $(uv.path)"))
-    _assert_single_source_uvfits(uv)
+    _is_multisource_uvfits(uv) &&
+        throw(ArgumentError("multi-source UVFITS has per-source phase centres, use sources(uv): $(uv.path)"))
     header_coords(uv.header.fits, kind; ra_ctype="RA", dec_ctype="DEC")
 end
 
@@ -371,35 +372,44 @@ end
     sources(uv::UVData) -> Dictionary
 
 The file's source catalogue: raw FITS source id => `(name::Symbol, coords::ICRSCoords)`. It is the
-catalogue, not the data — a file may list sources whose visibilities it does not contain. UVFITS `coords`
-is the phase centre, `ICRSCoords(uv; kind=:crval)`.
+catalogue, not the data — a file may list sources whose visibilities it does not contain. Multi-source files
+(FITS-IDI, and UVFITS with a per-row `SOURCE` parameter) read it from their `SOURCE` or `AIPS SU` table, with
+`coords` from `RAEPO`/`DECEPO`. A single-source UVFITS file has one entry: its `OBJECT` at the phase centre
+`ICRSCoords(uv; kind=:crval)`.
 """
-function sources(uv::UVData)
-    FITS(uv.path) do fits
-        haskey(fits, "SOURCE") ? _sources_fitsidi(fits) : _sources_uvfits(uv)
-    end
-end
-
-_sources_uvfits(uv::UVData) =
+sources(uv::UVData) = FITS(uv.path) do fits
+    haskey(fits, "SOURCE")     ? _sources_table(unique_hdu(fits, "SOURCE"), uv) :
+    _is_multisource_uvfits(uv) ? _sources_table(unique_hdu(fits, "AIPS SU"), uv) :
     dictionary([1 => (; name = _source_name_uvfits(uv), coords = ICRSCoords(uv; kind=:crval))])
-
-function _source_name_uvfits(uv::UVData)
-    _assert_single_source_uvfits(uv)
-    Symbol(@something uv.header.object error("UVFITS file has no OBJECT card: $(uv.path)"))
 end
 
-# Per-row SOURCE parameters require the unsupported multi-source UVFITS path.
-function _assert_single_source_uvfits(uv::UVData)
-    h = uv.header.fits
-    any(i -> h["PTYPE$i"] == "SOURCE", 1:h["PCOUNT"]) &&
-        error("multi-source UVFITS (a per-row SOURCE random parameter) is not supported: $(uv.path)")
+_source_name_uvfits(uv::UVData) = Symbol(@something uv.header.object error("UVFITS file has no OBJECT card: $(uv.path)"))
+
+# A per-row SOURCE random parameter makes a UVFITS file multi-source, whatever its catalogue lists.
+_is_multisource_uvfits(uv::UVData) = (h = uv.header.fits; any(i -> h["PTYPE$i"] == "SOURCE", 1:h["PCOUNT"]))
+
+# FITS-IDI SOURCE and AIPS SU tables share these columns; only the id column's name differs.
+function _sources_table(hdu, uv)
+    rows = StructArray(lazycolumntable(hdu))
+    _assert_negligible_freqoff(rows, uv)
+    ids = @something (@oget rows.SOURCE_ID rows.var"ID_NO." rows.var"ID. NO.") error("source table has no id column: $(uv.path)")
+    Dictionary(Int.(ids),   # rejects repeated ids
+               map(r -> (name = Symbol(strip(r.SOURCE)), coords = ICRSCoords(r.RAEPO * u"°", r.DECEPO * u"°")), rows))
 end
 
-function _sources_fitsidi(fits)
-    rows = StructArray(lazycolumntable(unique_hdu(fits, "SOURCE")))
-    dictionary(Int(@oget r.SOURCE_ID r.var"ID_NO.") =>
-               (name = Symbol(strip(r.SOURCE)), coords = ICRSCoords(r.RAEPO * u"°", r.DECEPO * u"°"))
-               for r in rows)
+# Per-source offsets would make sky frequencies depend on the row's source; only negligible ones are accepted.
+function _assert_negligible_freqoff(rows, uv)
+    hasproperty(rows, :FREQOFF) || return nothing
+    tol = 1e-6 * minimum(fw -> fw.width / fw.nchan, uv.freq_windows)
+    all(offs -> all(o -> abs(o) * u"Hz" ≤ tol, offs), rows.FREQOFF) ||
+        error("source FREQOFF values $(unique(rows.FREQOFF)) Hz are not negligible next to the channel width " *
+              "in $(uv.path): per-source frequency offsets are not supported")
+    return nothing
+end
+
+# Each row's source name, through the catalogue.
+_row_sources(srcs, ids, uv) = map(ids) do id
+    @something(get(srcs, id, nothing), error("rows use source id $id, absent from the source catalogue of $(uv.path)")).name
 end
 
 _decode_uvw(cols) = (k = uvw_keys(keys(cols));
@@ -467,8 +477,7 @@ function _widetable_fitsidi(uv, fits)
     uvw       = _decode_uvw(meta)
     # Writers use either SOURCE_ID or SOURCE for the same field.
     source_id = Int.(@oget meta.SOURCE_ID meta.SOURCE)
-    srcs = _sources_fitsidi(fits)
-    source = map(sid -> srcs[sid].name, source_id)
+    source = _row_sources(_sources_table(unique_hdu(fits, "SOURCE"), uv), source_id, uv)
     frq = frequencies(uv.freq_windows)
     imsign = _sideband_imsign(uv.freq_windows)
     visibility = mapview(nd -> _viscell(nd, n_complex, n_stokes, n_total, frq, imsign), cols.FLUX)
@@ -496,8 +505,12 @@ function _widetable_uvfits(uv, fits)
     # Preserve precision when summing the two-word Julian date.
     datetime  = julian_day.(Float64.(meta.DATE) .+ date2)
     uvw       = _decode_uvw(meta)
-    source_id = fill(1, length(baseline))
-    source = fill(_source_name_uvfits(uv), length(baseline))   # errors on a multi-source file
+    source_id, source = if _is_multisource_uvfits(uv)
+        ids = Int.(meta.SOURCE)
+        ids, _row_sources(_sources_table(unique_hdu(fits, "AIPS SU"), uv), ids, uv)
+    else
+        fill(1, length(baseline)), fill(_source_name_uvfits(uv), length(baseline))
+    end
     frq = frequencies(uv.freq_windows)
     # UVFITS values already follow its declared sky-frequency axis.
     imsign = ones(Int8, n_total)
