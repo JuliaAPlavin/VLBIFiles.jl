@@ -58,6 +58,7 @@ include("difx/lines.jl")
 include("difx/input.jl")
 include("difx/calc.jl")
 include("difx/im.jl")
+include("difx/swin.jl")
 include("loading.jl")
 include("ngehtsim_data.jl")
 

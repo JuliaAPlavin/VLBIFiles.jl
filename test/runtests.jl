@@ -1821,38 +1821,57 @@ end
     @test n == 1
 end
 
-@testitem "prefetch!" begin
+@testmodule PageCache begin
+    using VLBIFiles: Mmap
+    export evict!, resident
+
+    "Whether each page of the mapping `data` is in memory."
+    function resident(data::Vector{UInt8})
+        v = zeros(UInt8, cld(length(data), Mmap.PAGESIZE))
+        GC.@preserve data systemerror("mincore",
+            ccall(:mincore, Cint, (Ptr{Cvoid}, Csize_t, Ptr{UInt8}), pointer(data), length(data), v) != 0)
+        isodd.(v)
+    end
+
+    "Drop the file `path`, mapped as `data`, from this process's mapping and from the page cache (Linux)."
+    function evict!(data::Vector{UInt8}, path)
+        GC.@preserve data systemerror("madvise",
+            ccall(:madvise, Cint, (Ptr{Cvoid}, Csize_t, Cint), pointer(data), length(data), Mmap.MADV_DONTNEED) != 0)
+        open(path) do io
+            systemerror("fsync", ccall(:fsync, Cint, (Cint,), fd(io)) != 0)
+            err = ccall(:posix_fadvise, Cint, (Cint, Int64, Int64, Cint), fd(io), 0, 0, 4)  # POSIX_FADV_DONTNEED
+            err == 0 || systemerror("posix_fadvise", err)
+        end
+        # tmpfs keeps its files in memory
+        any(resident(data)) && error("$path stays in memory after eviction: is the temporary directory on tmpfs? " *
+                                     "Set TMPDIR to a disk-backed directory")
+        nothing
+    end
+end
+
+@testitem "prefetch!" setup=[PageCache] skip=!Sys.islinux() begin
     using VLBIFiles: Mmap
     using StructArrays
-    using DataManipulation: mapview
-    # Rows of a temporary file evicted from the page cache (posix_fadvise: Linux only) become resident once requested.
-    Sys.islinux() && @testset for leaf in (:table, :groups)
+    using DataManipulation: mapview, flatmap
+    @testset for leaf in (:table, :groups)
         path, io = mktemp()
-        write(io, rand(UInt8, 24 * 2^20)); flush(io)
-        systemerror("fsync", ccall(:fsync, Cint, (Cint,), fd(io)) != 0)
-        @test ccall(:posix_fadvise, Cint, (Cint, Int64, Int64, Cint), fd(io), 0, 0, 4) == 0   # DONTNEED
-        close(io)
+        write(io, rand(UInt8, 24 * 2^20)); close(io)
         data = Mmap.mmap(path, Vector{UInt8})
+        evict!(data, path)
         start, rowbytes, nrows = 2880, 3 * Mmap.PAGESIZE + 100, 1000      # a FITS-like unaligned data start
         col = leaf === :table ?
             VLBIFiles.MmapColumn{Int32, Int32}(VLBIFiles.MmapTableContext(path, data, start, rowbytes, nrows), 0, 1) :
-            VLBIFiles.MmapGroupColumn{Float32}(VLBIFiles.MmapGroupContext(data, start, rowbytes, 1, 4, 1, nrows), 0, 1, 1.0, 0.0)
+            VLBIFiles.MmapGroupColumn{Float32}(VLBIFiles.MmapGroupContext(data, start, rowbytes, 1, 4, 1, nrows),
+                                               0, 1, 1.0, 0.0)
         pages(r) = (start + (r - 1) * rowbytes) ÷ Mmap.PAGESIZE + 1 : cld(start + r * rowbytes, Mmap.PAGESIZE)
-        function resident()
-            v = zeros(UInt8, cld(length(data), Mmap.PAGESIZE))
-            GC.@preserve data systemerror("mincore",
-                ccall(:mincore, Cint, (Ptr{Cvoid}, Csize_t, Ptr{UInt8}), pointer(data), length(data), v) != 0)
-            isodd.(v)
-        end
-        @test !any(resident())
         # through a SubArray, a MappedArray and a StructArray with an in-memory component; rows 1, 9, 10 and a run
         # longer than one readahead window
         wanted = [9, 10, 1, 101:600...]
         x = StructArray((a = view(mapview(identity, col), wanted), b = 1:length(wanted)))
         @test VLBIFiles.prefetch!(x, eachindex(wanted)) === nothing
-        want = reduce(vcat, map(pages, wanted))
-        @test timedwait(() -> all(resident()[want]), 10) === :ok
-        @test !any(resident()[pages(5)])
+        want = flatmap(pages, wanted)
+        @test timedwait(() -> all(resident(data)[want]), 10) === :ok
+        @test !any(resident(data)[pages(5)])
         @test_throws BoundsError VLBIFiles.prefetch!(col, [nrows + 1])
         finalize(data); rm(path)
     end
@@ -3119,7 +3138,7 @@ end
 
 @testmodule DifxFiles begin
     using VLBIFiles
-    export load_written, setkey, FREQS, DATASTREAMS, TELESCOPES
+    export load_written, setkey, swin_record, FREQS, DATASTREAMS, TELESCOPES
 
     "`load(T, path, args...)` of `content` written to a file `name` in a new directory."
     load_written(T, name, content, args...) =
@@ -3127,6 +3146,18 @@ end
 
     "Pattern and replacement that set the value of the lines of `key` in a DiFX text file."
     setkey(key, value) = Regex("^\\Q$key\\E:.*\$", "m") => "$key: $value"
+
+    "One SWIN record laid out as mpifxcorr `Visibility::writeDiFXHeader` writes it: packed, in the byte order `order`."
+    function swin_record(; baseline, mjd, seconds, config, source, freq, pol, bin, weight, uvw, vis, sync=0xff00ff00,
+                         version=1, order=htol)
+        io = IOBuffer()
+        foreach(x -> write(io, order(x)), (UInt32(sync), Int32(version), Int32(baseline), Int32(mjd), Float64(seconds),
+                                           Int32(config), Int32(source), Int32(freq)))
+        write(io, codeunits(pol))
+        foreach(x -> write(io, order(x)), (Int32(bin), Float64(weight), Float64.(uvw)...))
+        foreach(z -> write(io, order(z)), vis)
+        take!(io)
+    end
 
     # entries 0 and 1, and entry 2 below them; 4 output channels each
     const FREQS = [(; mhz=230000, bw=64, sideband='U', nchan=8, avg=2),
@@ -3942,6 +3973,282 @@ end
     ]
         @test_throws msg load_im(text)
     end
+end
+
+@testitem "DiFX SWIN, DiFX 2.6.2 (e21f19-1-b4_1014)" tags=[:external_data] setup=[TestData] begin
+    using Unitful, StaticArrays, Accessors
+    # expected values read from the file with Python `struct`, independently of the reader
+    D = VLBIFiles.load(VLBIFiles.DifxInput, testdata("difx/e21f19-1-b4_1014.input"))
+    t = @inferred VLBIFiles.load(VLBIFiles.DifxSwin,
+                                 testdata("difx/e21f19-1-b4_1014.difx/DIFX_59323_012480.s0000.b0000"), D)
+    @test length(t) == 752
+    @test all(==(116), length.(t.visibility))
+    header(r) = @delete r.visibility
+    @test header(@inferred t[1]) == (; baseline=257, mjd=59323, seconds=12480.2u"s", config_index=0, source_index=0,
+        freq_index=35, pol_pair=('X', 'X'), pulsar_bin=0, weight=0.9631999731063843, uvw=SVector(0.0, 0.0, 0.0)u"m")
+    @test header(t[129]) == (; baseline=258, mjd=59323, seconds=12480.2u"s", config_index=0, source_index=0,
+        freq_index=35, pol_pair=('X', 'L'), pulsar_bin=0, weight=0.9631999731063843,
+        uvw=SVector(5888990.257731577, 6186720.365735453, -1191100.0992704253)u"m")
+    @test header(t[752]) == (; baseline=514, mjd=59323, seconds=12480.6u"s", config_index=0, source_index=0,
+        freq_index=65, pol_pair=('R', 'R'), pulsar_bin=0, weight=1.0, uvw=SVector(0.0, 0.0, 0.0)u"m")
+    @test eltype(t.baseline) == Int32 && eltype(t.freq_index) == Int32
+
+    vis = @inferred t.visibility[129]
+    @test length(vis) == 116 && eltype(vis) == ComplexF32
+    @test vis[[1, 2, 58, 116]] == [-0.008556937f0 - 0.00218697f0im, -0.0037088671f0 - 0.0018206812f0im,
+                                   -0.0033601616f0 + 0.0009222925f0im, -0.0022325923f0 + 0.000863101f0im]
+    @test (@inferred t.visibility[1][58]) === 4.234911f0 + 0f0im
+    @test t.visibility[1][[1, 2, 116]] == [4.1697593f0, 4.1038747f0, 4.3423257f0]
+    @test t.visibility[2][[1, 2, 58, 116]] == [4.3131886f0, 4.2340007f0, 4.1907477f0, 4.325396f0]
+    @test t.visibility[377][[1, 2, 58, 116]] == [4.1798587f0, 4.1020913f0, 4.2323465f0, 4.345454f0]
+    @test t.visibility[752][[1, 2, 58, 116]] == [3.781852f0, 3.768385f0, 2.5604682f0, 1.9179698f0]
+    @test t[100].freq_index == 38 && t[100].pol_pair == ('Y', 'Y')
+    @test t[377].seconds == 12480.6u"s" && t[377].weight == 1.0
+
+    @test unique(t.seconds) == [12480.2, 12480.6]u"s" && all(==(59323), t.mjd)
+    @test [count(==(b), t.baseline) for b in (257, 258, 514)] == [256, 248, 248]
+    @test issubset(t.baseline, (257, 258, 514))
+    @test issetequal(t.pol_pair[t.baseline .== 258], [('X', 'L'), ('X', 'R'), ('Y', 'L'), ('Y', 'R')])
+    @test issetequal(t.pol_pair[t.baseline .== 514], [('L', 'L'), ('L', 'R'), ('R', 'L'), ('R', 'R')])
+    @test sort(unique(t.freq_index)) == 35:66
+    @test all(iszero, t.config_index) && all(iszero, t.source_index) && all(iszero, t.pulsar_bin)
+    @test sort(unique(t.weight)) == [0.9631999731063843, 0.9678400158882141, 1.0]
+    @test all(iszero, t.uvw[t.baseline .!= 258]) && !any(iszero, t.uvw[t.baseline .== 258])
+end
+
+@testitem "DiFX SWIN, DiFX 2.7.1 (e21f19-1-b2_1014)" tags=[:external_data] setup=[TestData] begin
+    using Unitful, StaticArrays, Accessors
+    # expected values read from the file with Python `struct`, independently of the reader
+    D = VLBIFiles.load(VLBIFiles.DifxInput, testdata("difx/e21f19-1-b2_1014.input"))
+    t = @inferred VLBIFiles.load(VLBIFiles.DifxSwin,
+                                 testdata("difx/e21f19-1-b2_1014.difx/DIFX_59323_012480.s0000.b0000"), D)
+    @test length(t) == 1464
+    @test all(==(116), length.(t.visibility))
+    header(r) = @delete r.visibility
+    @test header(t[1]) == (; baseline=257, mjd=59323, seconds=12480.2u"s", config_index=0, source_index=0,
+        freq_index=67, pol_pair=('X', 'X'), pulsar_bin=0, weight=0.9631999731063843, uvw=SVector(0.0, 0.0, 0.0)u"m")
+    @test header(t[138]) == (; baseline=258, mjd=59323, seconds=12480.2u"s", config_index=0, source_index=0,
+        freq_index=76, pol_pair=('X', 'L'), pulsar_bin=0, weight=0.9177904725074768,
+        uvw=SVector(6259088.525912709, 6672861.523171106, -2161580.3970225058)u"m")
+    @test header(t[1464]) == (; baseline=771, mjd=59323, seconds=12480.6u"s", config_index=0, source_index=0,
+        freq_index=98, pol_pair=('R', 'R'), pulsar_bin=0, weight=1.0, uvw=SVector(0.0, 0.0, 0.0)u"m")
+    @test t.visibility[1][[1, 2, 58, 116]] == [5.2631435f0, 5.175479f0, 4.320653f0, 0.592961f0]
+    @test t.visibility[138][[1, 2, 58, 116]] ==
+          [0, 0, -0.0015992323f0 - 0.0015698188f0im, -0.0032514555f0 - 0.004078445f0im]
+    @test t.visibility[733][[1, 2, 58, 116]] == [5.2427425f0, 5.152154f0, 4.312646f0, 0.5886003f0]
+    @test t.visibility[1464][[1, 2, 58, 116]] == [3.376395f0, 3.3775985f0, 4.633604f0, 1.8632772f0]
+
+    # two records of one cell (baseline 515, freq index 76, LL), of different weights, overlapping at sample 6 only
+    a, b = t[498], t[509]
+    @test (a.baseline, a.freq_index, a.pol_pair, a.seconds) == (b.baseline, b.freq_index, b.pol_pair, b.seconds) ==
+          (515, 76, ('L', 'L'), 12480.2u"s")
+    @test (a.weight, b.weight) == (0.922211766242981, 0.04562823474407196)
+    @test a.uvw == b.uvw == SVector(-370098.26818113076, -486141.15743565466, 970480.2977520805)u"m"
+    @test a.visibility[[1, 2, 58, 116]] == [0, 0, 0.0006978714f0 - 0.0022528651f0im, 0.0018072322f0 - 0.0019383442f0im]
+    @test b.visibility[[1, 2, 58, 116]] ==
+          [-0.0044951867f0 + 0.0025762224f0im, 0.00066067325f0 + 0.002449701f0im, 0, 0]
+    @test findall(!iszero, a.visibility) == 6:116 && findall(!iszero, b.visibility) == 1:6
+    @test (a.visibility[6], b.visibility[6]) == (0.003613297f0 + 0.0007092416f0im, -0.0031199404f0 - 0.0042790147f0im)
+    ks = tuple.(t.seconds, t.baseline, t.freq_index, t.pol_pair)
+    @test length(ks) - length(unique(ks)) == 24
+    @test t.weight[[508, 528, 547, 566, 594, 604]] == [0.922211766242981, 0.04562823474407196, 0.04562823474407196,
+                                                      0.04562823474407196, 0.922211766242981, 0.922211766242981]
+    @test ks[508] == ks[528] && ks[547] == ks[594] && ks[566] == ks[604]
+
+    @test unique(t.seconds) == [12480.2, 12480.6]u"s"
+    @test [count(==(b), t.baseline) for b in (257, 258, 259, 514, 515, 771)] == [256, 232, 256, 232, 232, 256]
+    @test sort(unique(t.freq_index)) == 67:98
+    @test all(iszero, t.config_index) && all(iszero, t.source_index) && all(iszero, t.pulsar_bin)
+    @test extrema(t.weight) == (0.04540948197245598, 1.0) && length(unique(t.weight)) == 16
+    autos = t.baseline .÷ 256 .== t.baseline .% 256
+    @test all(iszero, t.uvw[autos]) && !any(iszero, t.uvw[.!autos])
+end
+
+@testitem "DiFX SWIN: records and strictness (unit)" setup=[DifxFiles] begin
+    using Unitful, StaticArrays, StructArrays, Accessors
+    using DataManipulation: flatmap
+
+    # records of 8, 4, 1, 0 samples (6 ÷ 4 and 2 ÷ 4 truncate, as in writedifx), and of byte counts overflowing Int
+    freq(nchan, chans_to_avg) = VLBIFiles.DifxFreq(; freq=230000.0u"MHz", bw=64.0u"MHz", sideband='U', rx_name=nothing,
+        nchan, chans_to_avg, oversample=1, decimation=1, phase_cal_tones=Int[])
+    config(name, pulsar_config_file) = VLBIFiles.DifxConfig(; name, int_time=1.0u"s", subint=3200000u"ns",
+        guard=2000u"ns", fringe_rotation_order=1, array_stride_length=0, xmac_stride_length=0, num_buffered_ffts=20,
+        write_autocorrs=true, pulsar_config_file, phased_array_config_file=nothing, datastream_indices=Int[],
+        baseline_indices=Int[])
+    telescope(name) = VLBIFiles.DifxTelescope(; name, clock_ref_mjd=59000.0, clock_coeffs=[0.0])
+    D = VLBIFiles.DifxInput(;
+        common=(; calc_filename="job.calc", core_conf_filename="job.threads", execute_time=60.0u"s", start_mjd=59000,
+            start_seconds=0.0u"s", active_datastreams=0, active_baselines=0, vis_buffer_length=40, output_format="SWIN",
+            output_filename="job.difx"),
+        configs=StructArray([config("a", nothing), config("b", "job.binconfig")]),
+        rules=StructArray(VLBIFiles.DifxRule[]),
+        freqs=StructArray([freq(8, 1), freq(64, 16), freq(6, 4), freq(8, 1), freq(8, 1), freq(2, 4),
+                           freq(2^61 - 10, 1), freq(2^61 - 1, 1), freq(typemax(Int), 1)]),
+        telescopes=StructArray(telescope.(["AA", "BB", "CC"])),
+        data_buffer_factor=32, num_data_segments=8, datastreams=StructArray(VLBIFiles.DifxDatastream[]),
+        baselines=StructArray(VLBIFiles.DifxBaseline[]), data_files=Vector{String}[], network=nothing)
+    swin(bytes, input=D) = load_written(VLBIFiles.DifxSwin, "DIFX_59000_000000.s0000.b0000", bytes, input)
+    records(rs) = flatmap(r -> swin_record(; r...), rs)
+
+    nan32 = reinterpret(Float32, 0x7fc12345)   # quiet NaN with a payload
+    snan32 = reinterpret(Float32, 0x7f812345)  # signalling NaN
+    nan64 = reinterpret(Float64, 0x7ff8000000000123)
+    # the integer fields of the records differ pairwise, so that reading one field for another cannot pass
+    recs = [
+        (; baseline=258, mjd=59000, seconds=3600.5, config=0, source=2, freq=0, pol="RL", bin=0, weight=0.75,
+           uvw=(1.5e6, -2.25e6, 3.0e5),
+           vis=ComplexF32[1 + 2im, complex(-0f0, 0f0), complex(nan32, -nan32), complex(snan32, Inf32),
+                          complex(-Inf32, nextfloat(0f0)), complex(floatmax(Float32), -floatmin(Float32)), 0,
+                          3.25f0 - 1.5f0im]),
+        (; baseline=257, mjd=59000, seconds=86400.25, config=1, source=5, freq=1, pol="LL", bin=3, weight=nan64,
+           uvw=(0.0, -0.0, 0.0), vis=ComplexF32[1, 2, 3, complex(0f0, -0f0)]),
+        (; baseline=771, mjd=-1, seconds=-0.0, config=1, source=0, freq=2, pol="XY", bin=7, weight=-0.0,
+           uvw=(nan64, -Inf, 1e-300), vis=ComplexF32[nan32]),
+        (; baseline=515, mjd=typemax(Int32), seconds=1e300, config=0, source=typemax(Int32), freq=0, pol="HV", bin=0,
+           weight=1.0, uvw=(1.0, 2.0, 3.0), vis=ComplexF32[i - im for i in 1:8]),
+    ]
+    @test length(swin_record(; recs[1]..., vis=ComplexF32[])) == 74
+    bytes = records(recs)
+    t = @inferred swin(bytes)
+
+    # every field and sample, bit for bit
+    @test length(t) == 4
+    @test t.baseline == [258, 257, 771, 515] && t.mjd == [59000, 59000, -1, typemax(Int32)]
+    @test all(t.seconds .=== [3600.5, 86400.25, -0.0, 1e300]u"s")
+    @test t.config_index == [0, 1, 1, 0] && t.source_index == [2, 5, 0, typemax(Int32)] && t.freq_index == [0, 1, 2, 0]
+    @test t.pol_pair == [('R', 'L'), ('L', 'L'), ('X', 'Y'), ('H', 'V')]
+    @test t.pulsar_bin == [0, 3, 7, 0]
+    @test all(t.weight .=== [0.75, nan64, -0.0, 1.0])
+    @test all(t.uvw .=== [SVector(r.uvw)u"m" for r in recs])
+    @test length.(t.visibility) == [8, 4, 1, 8]
+    @test all(Tuple.(t.visibility) .=== [Tuple(r.vis) for r in recs])
+
+    # element types, and type-stable access
+    @test eltype(t) == @NamedTuple{baseline::Int32, mjd::Int32, seconds::typeof(1.0u"s"), config_index::Int32,
+        source_index::Int32, freq_index::Int32, pol_pair::Tuple{Char,Char}, pulsar_bin::Int32, weight::Float64,
+        uvw::SVector{3,typeof(1.0u"m")}, visibility::eltype(t.visibility)}
+    @test eltype(eltype(t.visibility)) == ComplexF32
+    @test (@inferred t[2]).freq_index == 1
+    @test (@inferred t.visibility[4])[2] == 2 - im
+    @test (@inferred t.visibility[4][8]) == 8 - im
+    @test_throws BoundsError t.visibility[5]
+    @test_throws BoundsError t.visibility[3][2]
+
+    # equal-length records, records without samples, and an empty file
+    t1 = swin(records(recs[[1, 4, 1]]))
+    @test length.(t1.visibility) == [8, 8, 8]
+    @test all(Tuple.(t1.visibility) .=== [Tuple(r.vis) for r in recs[[1, 4, 1]]])
+    @test (@inferred t1.visibility[2][3]) == 3 - im
+    empty5 = (; recs[1]..., freq=5, vis=ComplexF32[])
+    t0 = swin(records([empty5, recs[2], empty5]))
+    @test length.(t0.visibility) == [0, 4, 0] && t0.freq_index == [5, 1, 5]
+    @test all(Tuple.(t0.visibility) .=== [(), Tuple(recs[2].vis), ()])
+    @test length(swin(UInt8[])) == 0
+
+    rec1 = swin_record(; recs[1]...)
+    # the DiFX 1 text header, as the commented-out part of writeDiFXHeader prints it
+    legacy = """
+        BASELINE NUM:       258
+        MJD:                59000
+        SECONDS:            3600.500000000
+        CONFIG INDEX:       0
+        SOURCE INDEX:       0
+        FREQ INDEX:         0
+        POLARISATION PAIR:  RL
+        PULSAR BIN:         0
+        FLAGGED:            0
+        DATA WEIGHT:        0.750000000
+        U (METRES):         1500000.000000000
+        V (METRES):         -2250000.000000000
+        W (METRES):         300000.000000000
+        """
+    # the full message once per kind, then its location and values
+    at2 = "DIFX_59000_000000.s0000.b0000: record 2 at byte offset 138:"
+    @testset for (bytes, msg) in [
+        # truncated and over-long files
+        bytes[1:end-1] => "DIFX_59000_000000.s0000.b0000: record 4 at byte offset 326: the file ends 63 bytes into " *
+                          "the samples: freq index 0 has 8 samples of 8 bytes per record",
+        bytes[1:end-64] => "record 4 at byte offset 326: the file ends 0 bytes into the samples",
+        bytes[1:end-65] => "record 4 at byte offset 326: the file ends 73 bytes into the 74-byte header",
+        bytes[1:1] => "DIFX_59000_000000.s0000.b0000: record 1 at byte offset 0: the file ends 1 bytes into the 74",
+        [bytes; 0x00] => "record 5 at byte offset 464: the file ends 1 bytes into the 74-byte",
+        [bytes; zeros(UInt8, 100)] => "record 5 at byte offset 464: sync word 0x00000000, expected 0xff00ff00",
+        [bytes; rec1[1:80]] => "record 5 at byte offset 464: the file ends 6 bytes into the samples",
+        [bytes; rec1[1:75]] => "record 5 at byte offset 464: the file ends 1 bytes into the samples",
+        # sample counts whose byte counts overflow Int: compared with the bytes left, never read past them
+        [rec1; swin_record(; recs[1]..., freq=6, vis=ComplexF32[])] =>
+            "$at2 the file ends 0 bytes into the samples: freq index 6 has 2305843009213693942 samples",
+        [rec1; swin_record(; recs[1]..., freq=6); zeros(UInt8, 100)] =>
+            "$at2 the file ends 164 bytes into the samples: freq index 6 has 2305843009213693942 samples",
+        [rec1; swin_record(; recs[1]..., freq=7); rec1] =>
+            "$at2 the file ends 202 bytes into the samples: freq index 7 has 2305843009213693951 samples",
+        [rec1; swin_record(; recs[1]..., freq=8); rec1] =>
+            "$at2 the file ends 202 bytes into the samples: freq index 8 has 9223372036854775807 samples",
+        # the DiFX 1 text header
+        Vector{UInt8}(legacy) => "DIFX_59000_000000.s0000.b0000: record 1 at byte offset 0: sync word 0x45534142",
+        [rec1; Vector{UInt8}(legacy)] => "$at2 sync word 0x45534142",
+    ]
+        @test_throws msg swin(bytes)
+    end
+    # a second record with header fields overridden
+    @testset for (fields, msg) in [
+        (; order=hton) => "$at2 sync word 0x00ff00ff",
+        (; sync=0xff00ff01) => "$at2 sync word 0xff00ff01",
+        (; version=0) => "$at2 binary header version 0, expected 1",
+        (; version=2) => "$at2 binary header version 2,",
+        (; freq=9) => "$at2 freq index 9 is outside the 0-based range of 9 FREQ TABLE entries",
+        (; freq=-1) => "$at2 freq index -1 is outside",
+        (; config=2) => "$at2 config index 2 is outside the 0-based range of 2 configurations",
+        (; config=-1) => "$at2 config index -1 is outside",
+        (; pol="RQ") => "$at2 polarization pair bytes 0x52, 0x51 are not two of `RLXYHV`",
+        (; pol="\0L") => "$at2 polarization pair bytes 0x00, 0x4c are not",
+        (; source=-1) => "$at2 source index -1 is negative",
+        (; source=typemin(Int32)) => "$at2 source index -2147483648 is negative",
+        (; config=0, bin=1) => "$at2 pulsar bin 1, expected 0: configuration 0 has no pulsar config file",
+        (; config=0, bin=-1) => "$at2 pulsar bin -1, expected 0: configuration 0",
+        (; config=1, bin=-1) => "$at2 pulsar bin -1 is negative",
+    ]
+        @test_throws msg swin([rec1; swin_record(; recs[1]..., fields...)])
+    end
+    # baselines not of two TELESCOPE TABLE entries
+    @testset for baseline in [0, 9999, 1, 256, 260, 1025, -1]
+        @test_throws "$at2 baseline $baseline is not 256(a+1) + (b+1) for 0-based indices a, b of the 3 TELESCOPE " *
+                     "TABLE entries" swin([rec1; swin_record(; recs[1]..., baseline)])
+    end
+
+    # FREQ TABLE entries without a record length
+    @testset for (f, msg) in [freq(8, 0) => "FREQ TABLE entry 3 of the .input has NUM CHANNELS 8 and CHANS TO AVG 0: " *
+                                            "no record length",
+                              freq(-8, 1) => "FREQ TABLE entry 3 of the .input has NUM CHANNELS -8 and CHANS TO AVG 1"]
+        @test_throws msg swin(rec1, @set D.freqs[4] = f)
+    end
+end
+
+@testitem "DiFX: prefetch! (unit)" setup=[PageCache] skip=!Sys.islinux() begin
+    using VLBIFiles: Mmap
+    using StructArrays
+    using DataManipulation: flatmap
+    P = Mmap.PAGESIZE
+    function evicted(nbytes)
+        path, io = mktemp()
+        write(io, rand(UInt8, nbytes)); close(io)
+        data = Mmap.mmap(path, Vector{UInt8})
+        evict!(data, path)
+        data
+    end
+
+    # SWIN records: the bytes between consecutive `bounds`
+    bounds = cumsum([0, 3P + 100, 74, 2P + 7, 80, 4P + 3, 3P, P + 1, 2P])
+    data = evicted(last(bounds))
+    col = VLBIFiles.DifxVisColumn(data, bounds)
+    pages(r) = bounds[r] ÷ P + 1 : cld(bounds[r+1], P)
+    # runs 5:5, 1:2 and 7:7, through a StructArray with an in-memory component
+    @test VLBIFiles.prefetch!(StructArray((; i=1:8, visibility=col)), [5, 1, 2, 7]) === nothing
+    want = sort!(unique!(flatmap(pages, [1, 2, 5, 7])))
+    @test timedwait(() -> all(resident(data)[want]), 10) === :ok
+    @test findall(resident(data)) == want
+    @test_throws BoundsError VLBIFiles.prefetch!(col, [9])
+    @test_throws BoundsError VLBIFiles.prefetch!(col, [0])
 end
 
 @testitem "_" begin
