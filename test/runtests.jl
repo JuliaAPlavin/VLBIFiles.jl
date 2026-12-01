@@ -1450,6 +1450,23 @@ end
     @test VLBIFiles.Baseline_from_fits(Float32(266.02), uv.ant_arrays) === Baseline((:BR, :SC))  # array 3, ant 10
 end
 
+@testitem "BASELINE decoding" begin
+    using Unitful, Dictionaries
+    arr(prefix, nums) = VLBIFiles.AntArray(; name="A", freq=1e9u"Hz",
+                                            antennas=dictionary(n => VLBIData.Antenna(Symbol(prefix, n)) for n in nums))
+    arrays = [arr("A", [3, 7, 300, 1000]), arr("B", [3, 7])]
+    # 256 × ant1 + ant2, and above 65536 the AIPS convention for antenna numbers beyond 255: 65536 + 2048 × ant1 + ant2
+    @test VLBIFiles.Baseline_from_fits(3 * 256 + 7) == Baseline((3, 7))
+    @test VLBIFiles.Baseline_from_fits(Float32(65536 + 2048 * 300 + 1000)) == Baseline((300, 1000))
+    @test VLBIFiles.Baseline_from_fits(65536.0) == Baseline((256, 0))
+    @test VLBIFiles.Baseline_from_fits(65537.0) == Baseline((0, 1))
+    # the fraction is 0.01 × (subarray − 1)
+    @test VLBIFiles.Baseline_from_fits(3 * 256 + 7.0, arrays) == Baseline((:A3, :A7))
+    @test VLBIFiles.Baseline_from_fits(3 * 256 + 7.01, arrays) == Baseline((:B3, :B7))
+    @test VLBIFiles.Baseline_from_fits(65536 + 2048 * 300 + 7.0, arrays) == Baseline((:A300, :A7))
+    @test VLBIFiles.Baseline_from_fits(65536 + 2048 * 1000 + 300.0, arrays) == Baseline((:A1000, :A300))
+end
+
 @testitem "time_range" tags=[:external_data] setup=[TestData] begin
     using Dates
     using VLBIFiles.IntervalSets

@@ -196,17 +196,17 @@ Base.getindex(a::AntArray, i::Int) = a.antennas[i]
 Base.setindex(a::AntArray, ant::Antenna, i::Int) = @set a.antennas[i] = ant
 
 
-function Baseline_from_fits(b::Real)
-    bi = floor(Int, b)
-    a1, a2 = bi ÷ 256, bi % 256
-    return Baseline((a1, a2))
-end
-function Baseline_from_fits(b::Real, antarrays)
-    bi = floor(Int, b)
-    arri = round(Int, (b % 1) * 100) + 1
-    a1, a2 = bi ÷ 256, bi % 256
-    return Baseline(arri, (a1, a2), antarrays)
-end
+"""
+    _baseline_antennas(bi) -> (ant1, ant2)
+
+The antenna numbers of the integer part of an AIPS `BASELINE` parameter: `256 × ant1 + ant2`, or, above 65536,
+`65536 + 2048 × ant1 + ant2`, the AIPS convention for antenna numbers beyond 255.
+"""
+_baseline_antennas(bi::Integer) = bi > 65536 ? divrem(bi - 65536, 2048) : divrem(bi, 256)
+
+Baseline_from_fits(b::Real) = Baseline(_baseline_antennas(floor(Int, b)))
+# The fraction is 0.01 × (subarray − 1).
+Baseline_from_fits(b::Real, antarrays) = Baseline(round(Int, (b % 1) * 100) + 1, _baseline_antennas(floor(Int, b)), antarrays)
 
 function VLBIData.Baseline(array_ix::Integer, ant_ids::NTuple{2, Integer}, ant_arrays::Vector{AntArray})
     ants = ant_arrays[array_ix].antennas
