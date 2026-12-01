@@ -1707,6 +1707,7 @@ end
         @test wt.baseline isa AbstractVector{<:Baseline{Symbol}}
         @test wt.datetime isa AbstractVector{DateTime}
         @test eltype(wt.uvw) <: SVector{3,<:Quantity}
+        @test eltype(wt.int_time) == typeof(1f0u"s")
         row = wt[1]
         @test axiskeys(row.visibility, :stokes) == uv.header.stokes
         @test length(axiskeys(row.visibility, :freq)) == sum(fw -> fw.nchan, uv.freq_windows)
@@ -4402,7 +4403,7 @@ end
     @test wt.uvw[5] == -SVector(5888984.748484522, 6186693.015737887, -1191269.4022103674)u"m"
     @test all(iszero, wt.uvw[[1, 3, 4, 6]])
     @test all(==(Symbol("J1512-0905")), wt.source) && all(iszero, wt.source_id)
-    @test all(==(0.4u"s"), wt.int_time)
+    @test all(==(0.4f0u"s"), wt.int_time)
 
     nch = 116
     chans(band) = (band - 1) * nch .+ (1:nch)

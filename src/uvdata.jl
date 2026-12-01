@@ -521,7 +521,7 @@ function _widetable_uvfits(uv, fits)
 end
 
 function _finalize(wt, cols, uv)
-    haskey(cols, :INTTIM) && (wt = @insert wt.int_time = cols.INTTIM .* u"s")
+    haskey(cols, :INTTIM) && (wt = @insert wt.int_time = Float32.(cols.INTTIM) .* u"s")
     _check_row_order(wt, uv.path)
 end
 

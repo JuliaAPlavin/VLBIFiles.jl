@@ -234,7 +234,7 @@ function uvtable_wide(job::DifxJob)
         uvw = map(-, heads.uvw),
         source = map(i -> srcs[i].name, heads.source_index),
         source_id = Int.(heads.source_index),
-        int_time = fill(only(job.input.configs).int_time, length(rows)),
+        int_time = fill(convert(typeof(1f0u"s"), only(job.input.configs).int_time), length(rows)),
         visibility = mapview(m -> KeyedArray(m; stokes, freq=frq), cells),
         weight = mapview(r -> KeyedArray(view(W, :, bandk, r); stokes, freq=frq), axes(W, 3)),
     ))
