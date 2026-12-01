@@ -244,6 +244,19 @@ end
     @test length(components(mod)) == 25  # reads last AIPS CC table (highest EXTVER)
 end
 
+@testitem "img beam from AIPS CG table" tags=[:external_data] setup=[TestData] begin
+    using Unitful, UnitfulAstro, UnitfulAngles
+
+    p = testdata("pkg-data/J0743-5619_S_2011_08_13_dew_map.fits")  # no BMAJ cards, two identical CG rows
+    img = VLBIFiles.load(p)
+    bm = beam(img)
+    @test fwhm_max(bm.comp) ≈ 20.6243586u"mas"  rtol=1e-6
+    @test fwhm_min(bm.comp) ≈ 8.4438936u"mas"  rtol=1e-6
+    @test position_angle(bm.comp) ≈ deg2rad(-58.825294)  rtol=1e-6
+    @test VLBIFiles.load(Beam, p) == bm
+    @test_throws "key \"BMAJ\" not found" Beam(img.header)
+end
+
 @testitem "img stacked" tags=[:external_data] setup=[TestData] begin
     using Unitful, UnitfulAstro, UnitfulAngles
     using StaticArrays
@@ -311,7 +324,7 @@ end
     @test maximum(KA) ≈ 0.0022970616631588308
     @test KA[123, 222] ≈ 1.0227093348779382e-6
     @test axiskeys(KA, :ra)  .|> ustrip ≈ -0.3984375:0.003125:0.3984375  atol=1e-3
-    @test_throws "key \"BMAJ\" not found" beam(img)
+    @test_throws "no restoring beam" beam(img)
 end
 
 @testitem "img strange units" tags=[:external_data] setup=[TestData] begin
@@ -327,7 +340,7 @@ end
     @test maximum(KA) ≈ 7.676266878722255
     @test KA[23, 22] ≈ 0.01466615223632145
     @test axiskeys(KA, :ra)  .|> ustrip ≈ 0.07441406249999923:-0.001171874999999988:-0.07441406249999925
-    @test_throws "key \"BMAJ\" not found" beam(img)
+    @test_throws "no restoring beam" beam(img)
 end
 
 @testitem "uvf simple" tags=[:external_data] setup=[TestData] begin

@@ -62,17 +62,38 @@ function pixel_area(fi::FitsImage)
     return (ra_step * u"°" .|> u"mas") * (dec_step * u"°" .|> u"mas")
 end
 
-load(::Type{Beam}, src) = FITS(abspath(src)) do f
-    header = read_header(f[1])
-    Beam(header)
-end
+load(::Type{Beam}, src) = Beam(load(FitsImage, src; read_data=false))
 InterferometricModels.beam(x::Union{FitsImage,FITSHeader}) = Beam(x)
-InterferometricModels.Beam(fi::FitsImage) = Beam(fi.header)
-InterferometricModels.Beam(fh::FITSHeader) = Beam(EllipticGaussian,
-    σ_major = InterferometricModels.fwhm_to_σ(fh["BMAJ"] * u"°" .|> u"mas"),
-    ratio_minor_major = fh["BMIN"] / fh["BMAJ"],
-    pa_major = fh["BPA"] |> deg2rad,
+
+"""
+    Beam(fi::FitsImage)
+
+Restoring beam of the image: the `BMAJ`/`BMIN`/`BPA` header cards when present, else the
+`AIPS CG` table, whose rows must all lie in the image channel and agree.
+"""
+InterferometricModels.Beam(fi::FitsImage) = haskey(fi.header, "BMAJ") ? Beam(fi.header) : _cg_beam(fi)
+InterferometricModels.Beam(fh::FITSHeader) = _beam((; BMAJ=fh["BMAJ"], BMIN=fh["BMIN"], BPA=fh["BPA"]))
+
+# FWHM axes and position angle in degrees, as in both header cards and AIPS CG rows
+_beam(b) = Beam(EllipticGaussian,
+    σ_major = InterferometricModels.fwhm_to_σ(b.BMAJ * u"°" .|> u"mas"),
+    ratio_minor_major = b.BMIN / b.BMAJ,
+    pa_major = deg2rad(b.BPA),
 )
+
+# AIPS Memo 117 §6.2: each row is the actual restoring beam of the channel at its FREQUENCY
+function _cg_beam(fi::FitsImage)
+    rows = FITS(fi.path) do f
+        haskey(f, "AIPS CG") || error("no restoring beam in $(fi.path): no BMAJ/BMIN/BPA cards and no AIPS CG table")
+        StructArrays.fromtable(unique_hdu(f, "AIPS CG"))
+    end
+    chan = axis_val(fi.header, "FREQ") ± abs(axis_dict(fi.header, "FREQ")["CDELT"]) / 2
+    all(∈(chan), rows.FREQUENCY) ||
+        error("AIPS CG rows at $(unique(rows.FREQUENCY)) Hz lie outside the image channel $chan Hz in $(fi.path)")
+    beams = map(r -> (; r.BMAJ, r.BMIN, r.BPA), rows)
+    allequal(beams) || error("AIPS CG rows disagree in $(fi.path): $(unique(beams))")
+    _beam(first(beams))
+end
 
 frequency(fi::FitsImage) = axis_val(fi.header, "FREQ") * u"Hz" |> u"GHz"
 
