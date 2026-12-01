@@ -59,9 +59,11 @@ end
 
 axis_val(args...; zero_reference=false) = axis_vals(args...; zero_reference) |> only
 axis_vals(fh::FITSHeader, ctype; zero_reference=false) = axis_vals(axis_dict(fh, ctype); zero_reference)
+_axis_length(dict::Dict) = @oget dict["NAXIS"] dict["MAXIS"]
+
 function axis_vals(dict::Dict; zero_reference=false)
-    n = @oget dict["NAXIS"] dict["MAXIS"]
-    crpix = @oget dict["CRPIX"] 1   # degenerate axes (e.g. UVFITS singleton RA/DEC) carry only CRVAL
+    n = _axis_length(dict)
+    crpix = @oget dict["CRPIX"] 1   # degenerate axes may carry only CRVAL
     cdelt = @oget dict["CDELT"] 1
     if zero_reference
         return ((1:n) .- crpix) .* cdelt
@@ -71,11 +73,12 @@ function axis_vals(dict::Dict; zero_reference=false)
 end
 
 
+# RA/DEC are singleton axes whose CRVAL is the phase centre, header metadata read by `ICRSCoords`, not a data coordinate.
 function named_axiskeys_tablecol(fh::FITSHeader)
     ax_dicts = axes_dicts_all(fh)
     @p ax_dicts map() do r
         name = Symbol(r["CTYPE"])
-        name => axis_vals(r)
+        name => (name ∈ (:RA, :DEC) ? Base.OneTo(_axis_length(r)) : axis_vals(r))
     end NamedTuple
 end
 

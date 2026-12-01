@@ -864,6 +864,30 @@ end
     @test_throws "multi-source UVFITS" ICRSCoords(VLBIFiles.load(VLBIFiles.UVData, testdata("misc/mirsplit.excerpt.UVFITS")); kind=:crval)
 end
 
+@testitem "uvf misnamed RA/DEC CRVAL" tags=[:external_data] setup=[TestData] begin
+    using SkyCoords, AxisKeys, Dates, Unitful
+    # RA/DEC axis values written as CRVAL1/CRVAL2, no CRVAL6/CRVAL7: the phase centre is not recorded
+    p = testdata("pkg-data/J0922-3959_S_2003_03_12_pus_vis.fits")
+    uv = VLBIFiles.load(VLBIFiles.UVData, p)
+    @test_throws KeyError ICRSCoords(uv; kind=:crval)
+    @test_throws KeyError VLBIFiles.sources(uv)
+    @test ICRSCoords(uv; kind=:obs) ≈ ICRSCoords(deg2rad(140.693409442), deg2rad(-39.9930743083)) atol=1e-12
+
+    # the visibilities do not depend on the position; expected values read from the raw first group
+    wt = VLBIFiles.uvtable_wide(uv)
+    @test length(wt) == 244                            # GCOUNT
+    @test wt.source[1] === Symbol("J0922-3959")
+    @test wt.visibility[1][1, 1] == 0.37760129570961f0 - 0.092164047062397f0im
+    @test wt.weight[1][1, 1] == -3.474739287412376f-6
+    @test wt.datetime[1] == DateTime(2003, 3, 13, 3, 23, 43, 117)   # JD 2452711.6414712667
+    @test ustrip(u"m", wt.uvw[1][1]) ≈ -3.4663318e6 rtol=1e-7   # UU = -0.011562438681721687 light-seconds
+    @test length(uvtable(uv)) == 240                   # records with weight > 0
+
+    # RA/DEC data dims are labelled by position
+    nd = VLBIFiles.lazycolumntable(VLBIFiles.GroupedHDU(VLBIFiles.FITS(p).fitsfile, 1)).DATA[1]
+    @test (axiskeys(nd, :RA), axiskeys(nd, :DEC)) == (Base.OneTo(1), Base.OneTo(1))
+end
+
 @testitem "FITS IDI small" tags=[:external_data] setup=[TestData] begin
     using VLBIFiles: FITSIO
     using Dates
@@ -905,7 +929,7 @@ end
     @test length(raw.SOURCE) == 243
     @test raw.SOURCE[100] == 1
     @test raw.SOURCE isa VLBIFiles.MmapColumn
-    @test named_axiskeys(raw.FLUX[100]) == (COMPLEX = [:re, :im], STOKES = [:RR], FREQ = 2.22599e9:250000.0:2.23374e9, BAND = 1.0:1.0:16.0, RA = StepRangeLen(0.0, 0.0, 1), DEC = StepRangeLen(0.0, 0.0, 1))
+    @test named_axiskeys(raw.FLUX[100]) == (COMPLEX = [:re, :im], STOKES = [:RR], FREQ = 2.22599e9:250000.0:2.23374e9, BAND = 1.0:1.0:16.0, RA = Base.OneTo(1), DEC = Base.OneTo(1))
     @test named_axiskeys(raw.WEIGHT[100]) == (STOKES = [:RR], BAND = 1.0:1.0:16.0)
 
     fits = FITSIO.FITS(uvf)
@@ -1036,7 +1060,7 @@ end
     flux_val = tbl.FLUX[1]
     @test flux_val isa AbstractArray{Float32}
     @test size(flux_val) == (2, 4, 8, 4, 1, 1)
-    @test named_axiskeys(flux_val) == (COMPLEX = [:re, :im], STOKES = [:RR, :LL, :RL, :LR], FREQ = 8.40595875e9:1.0e6:8.41295875e9, BAND = 1.0:1.0:4.0, RA = StepRangeLen(0.0, 0.0, 1), DEC = StepRangeLen(0.0, 0.0, 1))
+    @test named_axiskeys(flux_val) == (COMPLEX = [:re, :im], STOKES = [:RR, :LL, :RL, :LR], FREQ = 8.40595875e9:1.0e6:8.41295875e9, BAND = 1.0:1.0:4.0, RA = Base.OneTo(1), DEC = Base.OneTo(1))
     @test flux_val[1, 1, 1, 1, 1, 1] ≈ 2.9719133f0
     @test flux_val[2, 1, 1, 1, 1, 1] ≈ 0.0f0
     flux_rows = collect(parent(tbl.FLUX))
