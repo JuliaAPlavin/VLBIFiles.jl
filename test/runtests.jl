@@ -175,11 +175,11 @@ end
     
     obs_coords = ICRSCoords(0.0775 |> deg2rad, 2.80333333333 |> deg2rad)
     crval_coords = ICRSCoords(0.0803432 |> deg2rad, 2.804080358333 |> deg2rad)
-    @test ICRSCoords(img) ≈ obs_coords
-    @test ICRSCoords(img; mode=:OBS) ≈ obs_coords
-    @test ICRSCoords(img; mode=:CRVAL) ≈ crval_coords
-    @test ICRSCoords(img; mode=:CRVAL) ≉ ICRSCoords(img; mode=:OBS)
-    @test_throws "expected :OBS or :CRVAL" ICRSCoords(img; mode=:invalid)
+    @test ICRSCoords(img; kind=:obs) ≈ obs_coords
+    @test ICRSCoords(img; kind=:crval) ≈ crval_coords
+    @test ICRSCoords(img; kind=:crval) ≉ ICRSCoords(img; kind=:obs)
+    @test_throws UndefKeywordError ICRSCoords(img)
+    @test_throws "expected :crval or :obs" ICRSCoords(img; kind=:invalid)
 end
 
 @testitem "img save" begin
@@ -731,7 +731,9 @@ end
     @test res == target
     @test map(typeof, res) == map(typeof, target)
 
-    @test ICRSCoords(uv) ≈ ICRSCoords(133.703645547231|>deg2rad, 20.10851132763757|>deg2rad)
+    # this writer sets OBSRA/OBSDEC equal to the phase centre
+    @test ICRSCoords(uv; kind=:crval) ≈ ICRSCoords(133.703645547231|>deg2rad, 20.10851132763757|>deg2rad)
+    @test ICRSCoords(uv; kind=:obs) ≈ ICRSCoords(133.703645547231|>deg2rad, 20.10851132763757|>deg2rad)
 end
 
 @testitem "uvf EHT 2" tags=[:external_data] setup=[TestData] begin
@@ -757,7 +759,8 @@ end
     @test res == target
     @test map(typeof, res) == map(typeof, target)
 
-    @test ICRSCoords(uv) ≈ ICRSCoords(194.0465273618698|>deg2rad, -5.789312447441949|>deg2rad)
+    @test ICRSCoords(uv; kind=:crval) ≈ ICRSCoords(194.0465273618698|>deg2rad, -5.789312447441949|>deg2rad)
+    @test ICRSCoords(uv; kind=:obs) ≈ ICRSCoords(194.0465273618698|>deg2rad, -5.789312447441949|>deg2rad)
 end
 
 @testitem "uvf EHT 3" tags=[:external_data] setup=[TestData] begin
@@ -772,7 +775,8 @@ end
     df = uvtable(uv)
     @test visibility(df[1]) ≈ -0.0061733737f0 + 0.052109245f0im
 
-    @test ICRSCoords(uv) ≈ ICRSCoords(187.70595|>deg2rad, 12.39112|>deg2rad)
+    @test ICRSCoords(uv; kind=:crval) ≈ ICRSCoords(187.70595|>deg2rad, 12.39112|>deg2rad)
+    @test ICRSCoords(uv; kind=:obs) ≈ ICRSCoords(187.70595|>deg2rad, 12.39112|>deg2rad)
 end
 
 @testitem "uvtable fitsidi" tags=[:external_data] setup=[TestData] begin
@@ -801,7 +805,7 @@ end
     s = VLBIFiles.sources(uv)
     @test s isa Dictionary{Int}
     @test s[1].name === Symbol("J1033+6051")     # the OBJECT card, this file's only source
-    @test s[1].coords isa ICRSCoords
+    @test s[1].coords ≈ ICRSCoords(158.4642874|>deg2rad, 60.852037547222|>deg2rad) atol=1e-12   # CRVAL6/7, not OBSRA
     uvi = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits"))   # FITS-IDI, SOURCE HDU id column is `ID_NO.`
     si = VLBIFiles.sources(uvi)
     @test si isa Dictionary{Int}
@@ -810,6 +814,39 @@ end
     @test [r.name for r in si] == Symbol.(["J0356+2903", "J0403+2600", "V773TAU",
                                            "J0408+3032", "J0429+2724", "DA193"])
     @test si[1].coords ≈ ICRSCoords(59.035258075|>deg2rad, 29.061755727777776|>deg2rad)   # RAEPO/DECEPO
+end
+
+@testitem "uvf header coordinates" tags=[:external_data] setup=[TestData] begin
+    using SkyCoords
+    # header degrees: (RA/DEC axis CRVAL, OBSRA/OBSDEC); < 1″ apart, below the default ≈ tolerance
+    for (file, crval, obs) in [
+            ("pkg-data/vis.fits",             (158.4642874, 60.852037547222), (158.464287488, 60.8520373333)),
+            ("pkg-data/mwa_1061316296.uvfits", (359.8494, -26.78364),          (359.849433819094, -26.7836439187428)),
+        ]
+        uv = VLBIFiles.load(VLBIFiles.UVData, testdata(file))
+        @test ICRSCoords(uv; kind=:crval) ≈ ICRSCoords(deg2rad.(crval)...) atol=1e-12
+        @test ICRSCoords(uv; kind=:obs) ≈ ICRSCoords(deg2rad.(obs)...) atol=1e-12
+        @test !isapprox(ICRSCoords(uv; kind=:crval), ICRSCoords(uv; kind=:obs); atol=1e-12)
+    end
+
+    # AIPS 1996 UVFITS without OBSRA/OBSDEC: legal (Memo 117), the visibilities read in full
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/J0433+0521_U_1996_07_10_moj_vis.fits"))
+    crval = ICRSCoords(68.296231520833|>deg2rad, 5.354338761111|>deg2rad)
+    @test ICRSCoords(uv; kind=:crval) ≈ crval atol=1e-12
+    @test_throws KeyError ICRSCoords(uv; kind=:obs)
+    @test only(VLBIFiles.sources(uv)).name === Symbol("J0433+0521")
+    @test only(VLBIFiles.sources(uv)).coords ≈ crval atol=1e-12
+    @test length(VLBIFiles.uvtable_wide(uv)) == 1406   # GCOUNT
+    @test length(uvtable(uv)) == 1202                  # records with weight > 0 (204 flagged)
+
+    fi = VLBIFiles.load(VLBIFiles.FitsImage, testdata("pkg-data/J0433+0521_U_1996_07_10_moj_map.fits"))
+    @test ICRSCoords(fi; kind=:crval) ≈ crval atol=1e-12
+    @test_throws KeyError ICRSCoords(fi; kind=:obs)
+
+    @test_throws UndefKeywordError ICRSCoords(uv)
+    @test_throws "expected :crval or :obs" ICRSCoords(uv; kind=:invalid)
+    @test_throws "random-groups UVFITS only" ICRSCoords(VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/BL146_1.fits")); kind=:crval)
+    @test_throws "multi-source UVFITS" ICRSCoords(VLBIFiles.load(VLBIFiles.UVData, testdata("misc/mirsplit.excerpt.UVFITS")); kind=:crval)
 end
 
 @testitem "FITS IDI small" tags=[:external_data] setup=[TestData] begin
@@ -2907,23 +2944,19 @@ end
 end
 
 @testitem "synthesize_uvtable" tags=[:external_data] setup=[TestData] begin
-    using VLBIFiles: FITSIO
     using SkyCoords, Dates, Unitful, UnitfulAngles, StaticArrays
 
     # Real VLBA observation
-    p = testdata("pkg-data/vis.fits")
-    uv = VLBIFiles.load(VLBIFiles.UVData, p)
+    uv = VLBIFiles.load(VLBIFiles.UVData, testdata("pkg-data/vis.fits"))
     antarr = only(uv.ant_arrays)
     uvtbl = uvtable(uv)
-    h = FITSIO.read_header(FITSIO.FITS(p)[1])
-    ra_deg, dec_deg = h["OBSRA"], h["OBSDEC"]
     freq = frequency(uvtbl[1].freq_spec)
 
     # Single stokes+freq gives one row per (baseline, time)
     rr_f1 = filter(r -> r.stokes == :RR && r.freq_spec == uvtbl[1].freq_spec, collect(uvtbl))
     unique_times = sort(unique(map(r -> r.datetime, rr_f1)))
     antennas = [Antenna(name=a.name, xyz=a.xyz .+ antarr.array_xyz) for a in values(antarr.antennas)]
-    source = ICRSCoords(deg2rad(ra_deg), deg2rad(dec_deg))
+    source = ICRSCoords(uv; kind=:crval)   # uvw are relative to the phase centre
 
     sim = synthesize_uvtable(antennas, unique_times, source; frequency=freq)
 

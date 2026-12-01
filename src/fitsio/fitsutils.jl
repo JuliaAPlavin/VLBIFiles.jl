@@ -45,6 +45,18 @@ function axis_dict(fh::FITSHeader, ctype)
     return Dict(matching_cards)
 end
 
+# The equinox is not read: positions are taken as ICRS.
+function header_coords(fh::FITSHeader, kind::Symbol; ra_ctype, dec_ctype)
+    ra, dec = if kind === :crval
+        (axis_dict(fh, ra_ctype)["CRVAL"], axis_dict(fh, dec_ctype)["CRVAL"])
+    elseif kind === :obs
+        (fh["OBSRA"], fh["OBSDEC"])
+    else
+        throw(ArgumentError("invalid coordinate kind $(repr(kind)); expected :crval or :obs"))
+    end
+    ICRSCoords(ra * u"°", dec * u"°")
+end
+
 axis_val(args...; zero_reference=false) = axis_vals(args...; zero_reference) |> only
 axis_vals(fh::FITSHeader, ctype; zero_reference=false) = axis_vals(axis_dict(fh, ctype); zero_reference)
 function axis_vals(dict::Dict; zero_reference=false)

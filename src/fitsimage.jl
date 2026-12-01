@@ -77,23 +77,15 @@ InterferometricModels.Beam(fh::FITSHeader) = Beam(EllipticGaussian,
 frequency(fi::FitsImage) = axis_val(fi.header, "FREQ") * u"Hz" |> u"GHz"
 
 """
-    ICRSCoords(fi::FitsImage; mode=:OBS)
+    ICRSCoords(fi::FitsImage; kind::Symbol)
 
-Return coordinates associated with a FITS image. `mode=:OBS` returns the observation pointing from `OBSRA`/`OBSDEC`.
-`mode=:CRVAL` returns the image WCS reference coordinate from
-the `CRVAL` cards of its RA and Dec axes.
+Sky position recorded in a FITS image header:
+- `kind=:crval`: `CRVAL` of the RA and Dec axes, the image reference position;
+- `kind=:obs`: `OBSRA`/`OBSDEC`, the antenna pointing position.
+
+The equinox is not read: positions are taken as ICRS.
 """
-function ICRSCoords(fi::FitsImage; mode::Symbol=:OBS)
-    ra_deg, dec_deg = if mode === :OBS
-        (fi.header["OBSRA"], fi.header["OBSDEC"])
-    elseif mode === :CRVAL
-        (axis_dict(fi.header, r"RA-+SIN")["CRVAL"],
-         axis_dict(fi.header, r"DEC-+SIN")["CRVAL"])
-    else
-        throw(ArgumentError("invalid FitsImage coordinate mode $(repr(mode)); expected :OBS or :CRVAL"))
-    end
-    return ICRSCoords(ra_deg * u"°", dec_deg * u"°")
-end
+ICRSCoords(fi::FitsImage; kind::Symbol) = header_coords(fi.header, kind; ra_ctype=r"RA-+SIN", dec_ctype=r"DEC-+SIN")
 
 
 function prepare_header(image::KeyedArray{<:Any,2}; unit::String="JY/PIXEL", freq::Union{Real,Nothing}=nothing)

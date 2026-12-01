@@ -93,7 +93,6 @@ end
 
 frequency(h::UVHeader) = h.frequency
 Dates.Date(h::UVHeader) = h.date_obs
-ICRSCoords(h::UVHeader) = ICRSCoords(h.fits["OBSRA"] * u"°", h.fits["OBSDEC"] * u"°")
 
 """
     parse_fits_date(str) -> Date
@@ -335,7 +334,21 @@ function uvtable_wide(uv::UVData)
     end
 end
 
-ICRSCoords(uv::UVData) = ICRSCoords(uv.header)
+"""
+    ICRSCoords(uv::UVData; kind::Symbol)
+
+Sky position recorded in a single-source random-groups UVFITS header:
+- `kind=:crval`: `CRVAL` of the `RA` and `DEC` axes, the phase centre of the visibilities (AIPS Memo 117);
+- `kind=:obs`: `OBSRA`/`OBSDEC`, the antenna pointing position.
+
+The equinox is not read: positions are taken as ICRS. FITS-IDI positions are per source, see [`sources`](@ref).
+"""
+function ICRSCoords(uv::UVData; kind::Symbol)
+    (@oget uv.header.fits["GROUPS"]) == true ||
+        throw(ArgumentError("header positions are read from random-groups UVFITS only, use sources(uv): $(uv.path)"))
+    _assert_single_source_uvfits(uv)
+    header_coords(uv.header.fits, kind; ra_ctype="RA", dec_ctype="DEC")
+end
 
 "A FITS-IDI record's epoch: `DATE` (Julian date of its day's 0h) plus `TIME` (days)."
 _idi_record_datetime(date, time) = julian_day(date + time)
@@ -358,23 +371,26 @@ end
     sources(uv::UVData) -> Dictionary
 
 The file's source catalogue: raw FITS source id => `(name::Symbol, coords::ICRSCoords)`. It is the
-catalogue, not the data — a file may list sources whose visibilities it does not contain.
+catalogue, not the data — a file may list sources whose visibilities it does not contain. UVFITS `coords`
+is the phase centre, `ICRSCoords(uv; kind=:crval)`.
 """
 function sources(uv::UVData)
     FITS(uv.path) do fits
-        haskey(fits, "SOURCE") ? _sources_fitsidi(fits) : _sources_uvfits(uv, fits)
+        haskey(fits, "SOURCE") ? _sources_fitsidi(fits) : _sources_uvfits(uv)
     end
 end
 
-function _sources_uvfits(uv::UVData, fits)
-    _assert_single_source_uvfits(uv, fits)
-    object = @something uv.header.object error("UVFITS file has no OBJECT card: $(uv.path)")
-    dictionary([1 => (; name = Symbol(object), coords = ICRSCoords(uv.header))])
+_sources_uvfits(uv::UVData) =
+    dictionary([1 => (; name = _source_name_uvfits(uv), coords = ICRSCoords(uv; kind=:crval))])
+
+function _source_name_uvfits(uv::UVData)
+    _assert_single_source_uvfits(uv)
+    Symbol(@something uv.header.object error("UVFITS file has no OBJECT card: $(uv.path)"))
 end
 
 # Per-row SOURCE parameters require the unsupported multi-source UVFITS path.
-function _assert_single_source_uvfits(uv, fits)
-    h = read_header(GroupedHDU(fits.fitsfile, 1))
+function _assert_single_source_uvfits(uv::UVData)
+    h = uv.header.fits
     any(i -> h["PTYPE$i"] == "SOURCE", 1:h["PCOUNT"]) &&
         error("multi-source UVFITS (a per-row SOURCE random parameter) is not supported: $(uv.path)")
 end
@@ -472,7 +488,7 @@ function _widetable_uvfits(uv, fits)
     datetime  = julian_day.(Float64.(meta.DATE) .+ date2)
     uvw       = _decode_uvw(meta)
     source_id = fill(1, length(baseline))
-    source = fill(only(_sources_uvfits(uv, fits)).name, length(baseline))   # errors on a multi-source file
+    source = fill(_source_name_uvfits(uv), length(baseline))   # errors on a multi-source file
     frq = frequencies(uv.freq_windows)
     # UVFITS values already follow its declared sky-frequency axis.
     imsign = ones(Int8, n_total)
