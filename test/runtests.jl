@@ -3117,6 +3117,833 @@ end
     @test length(unique(add_scan_ids(GapBasedScans(), wt_nosource).scan_id)) == 190
 end
 
+@testmodule DifxFiles begin
+    using VLBIFiles
+    export load_written, setkey, FREQS, DATASTREAMS, TELESCOPES
+
+    "`load(T, path, args...)` of `content` written to a file `name` in a new directory."
+    load_written(T, name, content, args...) =
+        VLBIFiles.load(T, (p = joinpath(mktempdir(), name); write(p, content); p), args...)
+
+    "Pattern and replacement that set the value of the lines of `key` in a DiFX text file."
+    setkey(key, value) = Regex("^\\Q$key\\E:.*\$", "m") => "$key: $value"
+
+    # entries 0 and 1, and entry 2 below them; 4 output channels each
+    const FREQS = [(; mhz=230000, bw=64, sideband='U', nchan=8, avg=2),
+                   (; mhz=230064, bw=64, sideband='U', nchan=8, avg=2),
+                   (; mhz=229936, bw=64, sideband='U', nchan=16, avg=4)]
+    const DATASTREAMS = [(; telescope=0, pols="XY", recorded=[0, 1], zoom=Int[]),
+                         (; telescope=1, pols="RL", recorded=[0, 1], zoom=Int[])]
+    const TELESCOPES = [(; name="AA", mount="AZEL", offset=0.0, xyz=(1000000.25, -2000000.5, 3000000.75)),
+                        (; name="BB", mount="EQUA", offset=1.5, xyz=(-4.0e6, 5.0e6, -6.0e6))]
+end
+
+@testitem "DiFX .input, DiFX 2.6.2 (e21f19-1-b4_1014)" tags=[:external_data] setup=[TestData] begin
+    using Unitful, StructArrays
+    D = @inferred VLBIFiles.load(VLBIFiles.DifxInput, testdata("difx/e21f19-1-b4_1014.input"))
+
+    @test D.common == (;
+        calc_filename = "/data-sc05/difxoper/e21f19/v1b/b4/e21f19-1-b4_1014.calc",
+        core_conf_filename = "/data-sc05/difxoper/e21f19/v1b/b4/e21f19-1-b4_1014.threads",
+        execute_time = 240u"s", start_mjd = 59323, start_seconds = 12480u"s",
+        active_datastreams = 4, active_baselines = 12, vis_buffer_length = 40,
+        output_format = "SWIN", output_filename = "/data-sc05/difxoper/e21f19/v1b/b4/e21f19-1-b4_1014.difx")
+
+    @test length(D.configs) == 1
+    c = only(D.configs)
+    @test (c.name, c.int_time, c.subint, c.guard) == ("1mmlcp_zoomSetup", 0.4u"s", 3200000u"ns", 2000u"ns")
+    @test (c.fringe_rotation_order, c.array_stride_length, c.xmac_stride_length, c.num_buffered_ffts) == (1, 0, 0, 20)
+    @test !c.write_autocorrs && isnothing(c.pulsar_config_file) && isnothing(c.phased_array_config_file)
+    @test c.datastream_indices == 0:3 && c.baseline_indices == 0:11
+
+    @test only(D.rules) == VLBIFiles.DifxRule(; source=nothing, scan_id=nothing, calcode=nothing, qual=nothing,
+        mjd_start=nothing, mjd_stop=nothing, config_name="1mmlcp_zoomSetup")
+
+    @test length(D.freqs) == 67
+    @test D.freqs[1] == VLBIFiles.DifxFreq(; freq=348660.546875u"MHz", bw=62.5u"MHz", sideband='U', rx_name=nothing,
+        nchan=4000, chans_to_avg=32, oversample=1, decimation=1, phase_cal_tones=Int[])
+    @test (D.freqs[35].freq, D.freqs[35].bw, D.freqs[35].sideband, D.freqs[35].nchan) ==
+          (350600.0u"MHz", 2048.0u"MHz", 'L', 131072)
+    @test D.freqs[67] == VLBIFiles.DifxFreq(; freq=350479.203125u"MHz", bw=58.0u"MHz", sideband='U', rx_name=nothing,
+        nchan=3712, chans_to_avg=32, oversample=1, decimation=1, phase_cal_tones=Int[])
+    @test count(==('L'), D.freqs.sideband) == 1
+    @test all(isempty, D.freqs.phase_cal_tones) && all(isnothing, D.freqs.rx_name)
+
+    @test D.telescopes.name == ["AA", "PV"]
+    @test D.telescopes.clock_ref_mjd == [59312.9944444444, 59312.9944444444]
+    @test D.telescopes.clock_coeffs == [[-2.107166999999999e+03, -7.0e-09], [7.5e-02, -5.104199999999999e-07]]
+
+    @test (D.data_buffer_factor, D.num_data_segments) == (24, 8)
+    ds = D.datastreams
+    @test ds.telescope_index == [0, 0, 1, 1]
+    @test ds.data_format == fill("VDIF", 4) && ds.data_sampling == fill("REAL", 4) && ds.data_source == fill("FILE", 4)
+    @test ds.data_frame_size == [8032, 8032, 8224, 8224] && ds.quantisation_bits == fill(2, 4)
+    @test ds.tsys == zeros(4) && !any(ds.filterbank_used) && ds.phase_cal_interval == fill(0u"MHz", 4)
+    @test all(isnothing, ds.tcal_frequency) && all(isnothing, ds.phase_cal_base)
+    @test length.(ds.recorded_freqs) == [32, 32, 1, 1]
+    @test length.(ds.zoom_freqs) == [32, 32, 31, 31]
+    @test length.(ds.recorded_bands) == [32, 32, 1, 1] && length.(ds.zoom_bands) == [32, 32, 31, 31]
+    @test map(d -> d.recorded_bands.pol[1], ds) == ['X', 'Y', 'L', 'R']
+    @test ds[1].recorded_freqs[1] == VLBIFiles.DifxRecordedFreq(; freq_index=0, clock_offset=0.0u"μs",
+        clock_offset_delta=nothing, phase_offset=nothing, freq_offset=0.094u"Hz", gain_offset=nothing, npol=1)
+    @test ds[1].recorded_freqs.freq_index == 0:31
+    @test ds[3].recorded_freqs[1] == VLBIFiles.DifxRecordedFreq(; freq_index=33, clock_offset=0.0u"μs",
+        clock_offset_delta=nothing, phase_offset=nothing, freq_offset=0.0u"Hz", gain_offset=nothing, npol=1)
+    @test ds[3].recorded_bands[1] == VLBIFiles.DifxBand(; pol='L', local_freq_index=0)
+    @test ds[3].zoom_freqs[1] == VLBIFiles.DifxZoomFreq(; freq_index=35, npol=1)
+    @test ds[3].zoom_bands[end] == VLBIFiles.DifxBand(; pol='L', local_freq_index=30)
+    @test all(d -> all(isnothing, d.recorded_freqs.gain_offset), ds)
+
+    bl = D.baselines
+    @test length(bl) == 12
+    @test tuple.(bl.datastream_a, bl.datastream_b) ==
+        [(0, 0), (0, 1), (1, 0), (1, 1), (0, 2), (0, 3), (1, 2), (1, 3), (2, 2), (2, 3), (3, 2), (3, 3)]
+    @test length.(bl.freqs) == [32, 32, 32, 32, 31, 31, 31, 31, 31, 31, 31, 31]
+    @test sum(b -> sum(length, b.freqs.products), bl) == 376
+    @test bl[1].freqs[1].products == [VLBIFiles.DifxPolProduct(; band_a=32, band_b=32)]
+    @test bl[1].freqs[2].products == [VLBIFiles.DifxPolProduct(; band_a=33, band_b=33)]
+    @test all(b -> all(isnothing, b.freqs.target_freq), bl)
+
+    @test D.data_files == [["/data/e21f19/redundant/Aa/b4/12/e21f19_Aa_No0015.vdif"],
+                           ["/data/e21f19/redundant/Aa/b4/34/e21f19_Aa_No0015.vdif"],
+                           ["/data/e21f19/Pv/rec3hays/12/109-0328.vdif"],
+                           ["/data/e21f19/Pv/rec3hays/34/109-0328.vdif"]]
+    @test isnothing(D.network)
+end
+
+@testitem "DiFX .calc and .im, DiFX 2.6.2 (e21f19-1-b4_1014)" tags=[:external_data] setup=[TestData] begin
+    using Unitful, UnitfulAngles, StaticArrays, Dates
+    C = @inferred VLBIFiles.load(VLBIFiles.DifxCalc, testdata("difx/e21f19-1-b4_1014.calc"))
+    @test (C.job_id, C.job_start, C.job_stop) == (1014, 59323.1444444, 59323.1472222)
+    @test (C.delay_model, C.duty_cycle, C.difx_label) == (nothing, 1.0, nothing)
+    @test (C.obscode, C.difx_version, C.subjob_id, C.subarray_id) == ("E21F19", "DiFX-262", 0, 0)
+    @test C.vex_file == "/data-sc05/difxoper/e21f19/v1b/b4/e21f19-1-b4.vex.obs"
+    @test C.start == DateTime(2021, 4, 19, 3, 28, 0)
+    @test (C.spectral_avg, C.taper_function) == (1, "UNIFORM")
+    @test C.telescopes == [
+        VLBIFiles.DifxCalcTelescope(; name="AA", mount="AZEL", axis_offset=0.0u"m",
+            xyz=SVector(2225061.284600, -5440061.737940, -2481681.150540)u"m", shelf="NONE"),
+        VLBIFiles.DifxCalcTelescope(; name="PV", mount="AZEL", axis_offset=0.0u"m",
+            xyz=SVector(5088967.745440, -301681.185860, 3825012.205610)u"m", shelf="NONE")]
+    @test C.sources == [VLBIFiles.DifxSource(; name="J1512-0905", ra=3.9830255526277658u"rad",
+        dec=-0.1588241368270801u"rad", calcode="", qual=0)]
+    @test C.scans == [VLBIFiles.DifxScan(; identifier="109-0328", start=0u"s", duration=240u"s", obs_mode_name="1mmlcp",
+        uvshift_interval=2000000000u"ns", ac_avg_interval=2000000u"ns", pointing_src=0, phase_centres=[0])]
+    @test C.eops.mjd == 59323:59327
+    @test C.eops.tai_utc == fill(37u"s", 5)
+    @test C.eops.ut1_utc == [-0.177896, -0.177857, -0.177890, -0.178085, -0.178531]u"s"
+    @test C.eops.xpole == [0.09576, 0.09709, 0.09809, 0.09885, 0.09942]u"arcsecond"
+    @test C.eops.ypole == [0.4262799999999999, 0.42758, 0.42892, 0.43011, 0.43116]u"arcsecond"
+    @test isempty(C.spacecraft)
+    @test C.im_filename == "/data-sc05/difxoper/e21f19/v1b/b4/e21f19-1-b4_1014.im"
+    @test C.flag_filename == "/data-sc05/difxoper/e21f19/v1b/b4/e21f19-1-b4_1014.flag"
+
+    M = @inferred VLBIFiles.load(VLBIFiles.DifxIM, testdata("difx/e21f19-1-b4_1014.im"))
+    @test (M.calc_server, M.calc_program, M.calc_version, M.aberration_corr) == ("NONE", "DIFXCALC", 11, "MIXED")
+    @test M.start == DateTime(2021, 4, 19, 3, 28, 0)
+    @test (M.poly_order, M.interval) == (5, 120u"s")
+    @test M.telescopes == ["AA", "PV"]
+    s = only(M.scans)
+    @test (s.pointing_src, s.phase_centre_srcs, s.delta_lm, s.delta_xyz) ==
+          ("J1512-0905", ["J1512-0905"], nothing, nothing)
+    @test length(s.polys) == 4
+    @test s.polys.mjd == fill(59323, 4) && s.polys.sec == [12480, 12600, 12720, 12840]u"s"
+    @test all(p -> size(p.models) == (2, 2), s.polys)   # antennas × (pointing centre + 1 phase centre)
+    m = s.polys[1].models[1, 1]
+    @test m.delay == [+1.6818725822948389e+04, +8.4536062280864577e-01, -4.1205469365658471e-05,
+                      -7.4923102191562850e-10, +1.8380432334810605e-14, +2.0959548647271891e-19]
+    @test m.el_geom == [5.217780650792255e+01, 3.707766086390035e-03, -2.618737303360097e-08,
+                        -2.881291796587767e-12, -2.603962208859599e-16, -2.495492747416079e-20]
+    @test all(isnothing, (m.el_corr, m.par_angle, m.sta, m.lm, m.xyz))
+    @test s.polys[4].models[2, 2].w == [-3.788444555077323e+06, 1.783058466579763e+02, 1.169496287772442e-02,
+                                        -1.579936787265979e-07, -5.432820459623425e-12, 8.348327424875322e-16]
+    @test all(p -> all(x -> length(x.delay) == length(x.u) == 6, p.models), s.polys)
+end
+
+@testitem "DiFX .input, .calc and .im, DiFX 2.7.1 (e21f19-1-b2_1014)" tags=[:external_data] setup=[TestData] begin
+    using Unitful, UnitfulAngles, StaticArrays
+    D = @inferred VLBIFiles.load(VLBIFiles.DifxInput, testdata("difx/e21f19-1-b2_1014.input"))
+    @test (D.common.active_datastreams, D.common.active_baselines) == (8, 36)
+    @test only(D.configs).name == "1mmlcp_outputbandSetup"
+    @test only(D.configs).datastream_indices == 0:7 && only(D.configs).baseline_indices == 0:35
+
+    @test length(D.freqs) == 163
+    @test D.freqs[1] == VLBIFiles.DifxFreq(; freq=338480.859375u"MHz", bw=62.5u"MHz", sideband='L', rx_name=nothing,
+        nchan=4000, chans_to_avg=32, oversample=1, decimation=1, phase_cal_tones=Int[])
+    @test (D.freqs[163].freq, D.freqs[163].bw, D.freqs[163].sideband, D.freqs[163].nchan) ==
+          (336660.546875u"MHz", 1.65625u"MHz", 'U', 106)
+    @test count(==('L'), D.freqs.sideband) == 34
+
+    @test D.telescopes.name == ["AA", "NN", "PV"]
+    @test D.telescopes.clock_ref_mjd == [59312.9944444444, 59318.9944444444, 59318.9944444444]
+    @test D.telescopes.clock_coeffs ==
+          [[-2.107147e+03, -7.0e-09], [-1.3249e+01, 3.085e-09], [-1.91e-01, -5.104199999999999e-07]]
+
+    ds = D.datastreams
+    @test ds.telescope_index == [0, 0, 1, 1, 1, 1, 2, 2]
+    @test ds.data_format == ["VDIF", "VDIF", "INTERLACEDVDIF/12:13:14:15", "INTERLACEDVDIF/8:9:10:11",
+                             "INTERLACEDVDIF/8:9:10:11", "INTERLACEDVDIF/12:13:14:15", "VDIF", "VDIF"]
+    @test length.(ds.recorded_freqs) == [32, 32, 16, 16, 16, 16, 1, 1]
+    @test length.(ds.zoom_freqs) == [66, 66, 19, 34, 34, 19, 66, 66]
+    @test map(d -> d.recorded_bands.pol[1], ds) == ['X', 'Y', 'L', 'L', 'R', 'R', 'L', 'R']
+    # DiFX 2.7 writes a GAIN OFFSET for every recorded frequency
+    @test ds[1].recorded_freqs[1] == VLBIFiles.DifxRecordedFreq(; freq_index=0, clock_offset=0.0u"μs",
+        clock_offset_delta=nothing, phase_offset=nothing, freq_offset=-0.106u"Hz", gain_offset=0.0, npol=1)
+    @test ds[3].recorded_freqs[1] == VLBIFiles.DifxRecordedFreq(; freq_index=33, clock_offset=0.0u"μs",
+        clock_offset_delta=nothing, phase_offset=nothing, freq_offset=0.0u"Hz", gain_offset=0.0, npol=1)
+    @test ds[7].recorded_freqs[1].freq_index == 65
+    @test ds[7].zoom_freqs[1] == VLBIFiles.DifxZoomFreq(; freq_index=99, npol=1)
+    @test sum(d -> length(d.recorded_freqs), ds) == 130
+    @test all(d -> all(==(0.0), d.recorded_freqs.gain_offset), ds)
+
+    bl = D.baselines
+    @test tuple.(bl.datastream_a, bl.datastream_b) ==
+        [(0, 0), (0, 1), (1, 0), (1, 1), (0, 2), (0, 3), (0, 4), (0, 5), (1, 2), (1, 3), (1, 4), (1, 5),
+         (0, 6), (0, 7), (1, 6), (1, 7), (2, 2), (2, 5), (3, 3), (3, 4), (4, 3), (4, 4), (5, 2), (5, 5),
+         (2, 6), (2, 7), (3, 6), (3, 7), (4, 6), (4, 7), (5, 6), (5, 7), (6, 6), (6, 7), (7, 6), (7, 7)]
+    @test length.(bl.freqs) == [66, 66, 66, 66, 19, 34, 34, 19, 19, 34, 34, 19, 66, 66, 66, 66,
+                                19, 19, 34, 34, 34, 34, 19, 19, 19, 19, 34, 34, 34, 34, 19, 19, 66, 66, 66, 66]
+    # DiFX 2.7 writes a TARGET FREQ for every baseline frequency
+    @test bl[1].freqs.target_freq[1:3] == [67, 67, 68]
+    @test bl[1].freqs[1].products == [VLBIFiles.DifxPolProduct(; band_a=32, band_b=32)]
+    @test sum(b -> sum(length, b.freqs.products), bl) == 1428
+    @test all(b -> !any(isnothing, b.freqs.target_freq), bl)
+    @test D.data_files[3] == ["/4084_home/mike/difx/data/mnt1/sequences/e21f19/Nn/109-0328.vdif"]
+    @test isnothing(D.network)
+
+    C = @inferred VLBIFiles.load(VLBIFiles.DifxCalc, testdata("difx/e21f19-1-b2_1014.calc"))
+    @test (C.difx_version, C.duty_cycle) == ("DiFX-2.7.1", 1.0)
+    @test C.telescopes.name == ["AA", "NN", "PV"]
+    @test C.telescopes[2].xyz == SVector(4523993.369700, 467949.122700, 4460328.524800)u"m"
+    @test C.eops[5] == VLBIFiles.DifxEOP(; mjd=59327, tai_utc=37u"s", ut1_utc=-0.178531u"s",
+        xpole=0.09942u"arcsecond", ypole=0.43116u"arcsecond")
+    @test only(C.scans).identifier == "109-0328"
+
+    M = @inferred VLBIFiles.load(VLBIFiles.DifxIM, testdata("difx/e21f19-1-b2_1014.im"))
+    @test M.telescopes == ["AA", "NN", "PV"]
+    s = only(M.scans)
+    @test length(s.polys) == 4 && size(s.polys[1].models) == (3, 2)
+    # AA rows rewritten by calcifMixed.py, NN rows as difxcalc wrote them
+    @test s.polys[1].models[1, 1].delay[1] == 1.6818725822948389e+04
+    @test s.polys[1].models[2, 1].delay == [9.608769835411316e+03, -6.551701050689037e-01, -3.185811465039724e-05,
+                                           5.806554680080848e-10, 1.403136471894786e-14, -1.963044496046196e-19]
+    @test s.polys[4].models[3, 2].w[1] == -3.788444555077323e+06
+end
+
+@testitem "DiFX .input: strict parsing (unit)" setup=[DifxFiles] begin
+    using Unitful, StructArrays
+    load_input(text) = load_written(VLBIFiles.DifxInput, "job.input", text)
+
+    # DiFX 2.6: every optional key once, a network datastream with zoom bands, comments before a header and at the end
+    input = """
+    # COMMON SETTINGS ##!
+    CALC FILENAME:      job.calc
+    CORE CONF FILENAME: job.threads
+    EXECUTE TIME (SEC): 60
+    START MJD:          59000
+    START SECONDS:      3600.500000
+    ACTIVE DATASTREAMS: 2
+    ACTIVE BASELINES:   1
+    VIS BUFFER LENGTH:  40
+    OUTPUT FORMAT:      SWIN
+    OUTPUT FILENAME:    job.difx
+
+    # CONFIGURATIONS ###!
+    NUM CONFIGURATIONS: 1
+    CONFIG NAME:        cfg
+    INT TIME (SEC):     1.000000
+    SUBINT NANOSECONDS: 3200000
+    GUARD NANOSECONDS:  2000
+    FRINGE ROTN ORDER:  1
+    ARRAY STRIDE LENGTH:0
+    XMAC STRIDE LENGTH: 0
+    NUM BUFFERED FFTS:  20
+    WRITE AUTOCORRS:    TRUE
+    PULSAR BINNING:     TRUE
+    PULSAR CONFIG FILE: job.binconfig
+    PHASED ARRAY:       TRUE
+    PHASED ARRAY CONNFIG FILE:job.phasedarray
+    DATASTREAM 0 INDEX: 0
+    DATASTREAM 1 INDEX: 1
+    BASELINE 0 INDEX:   0
+
+    # RULES ############!
+    NUM RULES:          2
+    RULE 0 SOURCE:      SRC1,SRC2
+    RULE 0 SCAN ID:     No0001
+    RULE 0 CALCODE:     V
+    RULE 0 QUAL:        2
+    RULE 0 MJD START:   59000.041667
+    RULE 0 MJD STOP:    59000.5
+    RULE 0 CONFIG NAME: cfg
+    RULE 1 CONFIG NAME: cfg
+
+    @ a comment before a section header
+    # FREQ TABLE #######!
+    FREQ ENTRIES:       2
+    FREQ (MHZ) 0:       230000.000000000000000
+    BW (MHZ) 0:         64.000000000000000
+    SIDEBAND 0:         U
+    NUM CHANNELS 0:     128
+    CHANS TO AVG 0:     1
+    OVERSAMPLE FAC. 0:  1
+    DECIMATION FAC. 0:  1
+    PHASE CALS 0 OUT:   2
+    PHASE CAL 0/0 INDEX:3
+    PHASE CAL 0/1 INDEX:7
+    FREQ (MHZ) 1:       230064.000000000000000
+    BW (MHZ) 1:         32.000000000000000
+    SIDEBAND 1:         L
+    RX NAME 1:          1mm
+    NUM CHANNELS 1:     64
+    CHANS TO AVG 1:     2
+    OVERSAMPLE FAC. 1:  1
+    DECIMATION FAC. 1:  1
+    PHASE CALS 1 OUT:   0
+
+    # TELESCOPE TABLE ##!
+    TELESCOPE ENTRIES:  1
+    TELESCOPE NAME 0:   XX
+    CLOCK REF MJD 0:    59000.0000000000
+    CLOCK POLY ORDER 0: 1
+    @ ***** Clock poly coeff N: has units microsec / sec^N ***** @
+    CLOCK COEFF 0/0:    1.500000000000000e+00
+    CLOCK COEFF 0/1:    -2.000000000000000e-09
+
+    # DATASTREAM TABLE #!
+    DATASTREAM ENTRIES: 2
+    DATA BUFFER FACTOR: 32
+    NUM DATA SEGMENTS:  8
+    TELESCOPE INDEX:    0
+    TSYS:               0.000000
+    DATA FORMAT:        VDIF
+    QUANTISATION BITS:  2
+    DATA FRAME SIZE:    8032
+    DATA SAMPLING:      REAL
+    DATA SOURCE:        FILE
+    FILTERBANK USED:    FALSE
+    TCAL FREQUENCY:     80
+    PHASE CAL INT (MHZ):1
+    PHASE CAL BASE(MHZ):0.5
+    NUM RECORDED FREQS: 2
+    REC FREQ INDEX 0:   0
+    CLK OFFSET 0 (us):  0.500000:0.010000:12.50
+    FREQ OFFSET 0 (Hz): 0.000000
+    NUM REC POLS 0:     1
+    REC FREQ INDEX 1:   1
+    CLK OFFSET 1 (us):  0.250000
+    FREQ OFFSET 1 (Hz): -0.100000
+    NUM REC POLS 1:     1
+    REC BAND 0 POL:     R
+    REC BAND 0 INDEX:   0
+    REC BAND 1 POL:     R
+    REC BAND 1 INDEX:   1
+    NUM ZOOM FREQS:     0
+    TELESCOPE INDEX:    0
+    TSYS:               0.000000
+    DATA FORMAT:        VDIF
+    QUANTISATION BITS:  2
+    DATA FRAME SIZE:    8032
+    DATA SAMPLING:      REAL
+    DATA SOURCE:        NETWORK
+    FILTERBANK USED:    FALSE
+    PHASE CAL INT (MHZ):0
+    NUM RECORDED FREQS: 1
+    REC FREQ INDEX 0:   0
+    CLK OFFSET 0 (us):  0.000000:0.020000
+    FREQ OFFSET 0 (Hz): 0.000000
+    NUM REC POLS 0:     2
+    REC BAND 0 POL:     L
+    REC BAND 0 INDEX:   0
+    REC BAND 1 POL:     R
+    REC BAND 1 INDEX:   0
+    NUM ZOOM FREQS:     2
+    ZOOM FREQ INDEX 0:  0
+    NUM ZOOM POLS 0:    1
+    ZOOM FREQ INDEX 1:  1
+    NUM ZOOM POLS 1:    1
+    ZOOM BAND 0 POL:    L
+    ZOOM BAND 0 INDEX:  0
+    ZOOM BAND 1 POL:    L
+    ZOOM BAND 1 INDEX:  1
+
+    # BASELINE TABLE ###!
+    BASELINE ENTRIES:   1
+    D/STREAM A INDEX 0: 0
+    D/STREAM B INDEX 0: 1
+    NUM FREQS 0:        2
+    POL PRODUCTS 0/0:   1
+    D/STREAM A BAND 0:  0
+    D/STREAM B BAND 0:  1
+    POL PRODUCTS 0/1:   2
+    D/STREAM A BAND 0:  1
+    D/STREAM B BAND 0:  2
+    D/STREAM A BAND 1:  1
+    D/STREAM B BAND 1:  3
+
+    # DATA TABLE #######!
+    D/STREAM 0 FILES:   2
+    FILE 0/0:           /data/x0.vdif
+    FILE 0/1:           /data/x1.vdif
+    D/STREAM 1 FILES:   0
+
+    # NETWORK TABLE ####!
+    PORT NUM 0:         0
+    TCP WINDOW (KB) 0:  0
+    PORT NUM 1:         eth0
+    TCP WINDOW (KB) 1:  -1500
+
+    @ a comment at the end
+    """
+
+    D = @inferred load_input(input)
+    @test D.common == (; calc_filename = "job.calc", core_conf_filename = "job.threads", execute_time = 60.0u"s",
+        start_mjd = 59000, start_seconds = 3600.5u"s", active_datastreams = 2, active_baselines = 1,
+        vis_buffer_length = 40, output_format = "SWIN", output_filename = "job.difx")
+    @test only(D.configs) == VLBIFiles.DifxConfig(; name="cfg", int_time=1.0u"s", subint=3200000u"ns", guard=2000u"ns",
+        fringe_rotation_order=1, array_stride_length=0, xmac_stride_length=0, num_buffered_ffts=20,
+        write_autocorrs=true, pulsar_config_file="job.binconfig", phased_array_config_file="job.phasedarray",
+        datastream_indices=[0, 1], baseline_indices=[0])
+    @test D.rules == [
+        VLBIFiles.DifxRule(; source="SRC1,SRC2", scan_id="No0001", calcode="V", qual=2, mjd_start=59000.041667,
+            mjd_stop=59000.5, config_name="cfg"),
+        VLBIFiles.DifxRule(; source=nothing, scan_id=nothing, calcode=nothing, qual=nothing, mjd_start=nothing,
+            mjd_stop=nothing, config_name="cfg")]
+    @test D.freqs == [
+        VLBIFiles.DifxFreq(; freq=230000.0u"MHz", bw=64.0u"MHz", sideband='U', rx_name=nothing, nchan=128,
+            chans_to_avg=1, oversample=1, decimation=1, phase_cal_tones=[3, 7]),
+        VLBIFiles.DifxFreq(; freq=230064.0u"MHz", bw=32.0u"MHz", sideband='L', rx_name="1mm", nchan=64,
+            chans_to_avg=2, oversample=1, decimation=1, phase_cal_tones=Int[])]
+    @test only(D.telescopes) == VLBIFiles.DifxTelescope(; name="XX", clock_ref_mjd=59000.0, clock_coeffs=[1.5, -2.0e-9])
+    @test (D.data_buffer_factor, D.num_data_segments) == (32, 8)
+    ds1, ds2 = D.datastreams
+    @test (ds1.telescope_index, ds1.tsys, ds1.data_format, ds1.quantisation_bits, ds1.data_frame_size,
+           ds1.data_sampling, ds1.data_source, ds1.filterbank_used) == (0, 0.0, "VDIF", 2, 8032, "REAL", "FILE", false)
+    @test (ds1.tcal_frequency, ds1.phase_cal_interval, ds1.phase_cal_base) == (80u"Hz", 1.0u"MHz", 0.5u"MHz")
+    @test (ds2.data_source, ds2.tcal_frequency, ds2.phase_cal_interval, ds2.phase_cal_base) ==
+          ("NETWORK", nothing, 0.0u"MHz", nothing)
+    @test ds1.recorded_freqs == [
+        VLBIFiles.DifxRecordedFreq(; freq_index=0, clock_offset=0.5u"μs", clock_offset_delta=0.01u"μs",
+            phase_offset=12.5u"°", freq_offset=0.0u"Hz", gain_offset=nothing, npol=1),
+        VLBIFiles.DifxRecordedFreq(; freq_index=1, clock_offset=0.25u"μs", clock_offset_delta=nothing,
+            phase_offset=nothing, freq_offset=-0.1u"Hz", gain_offset=nothing, npol=1)]
+    @test only(ds2.recorded_freqs) == VLBIFiles.DifxRecordedFreq(; freq_index=0, clock_offset=0.0u"μs",
+        clock_offset_delta=0.02u"μs", phase_offset=nothing, freq_offset=0.0u"Hz", gain_offset=nothing, npol=2)
+    band(pol, local_freq_index) = VLBIFiles.DifxBand(; pol, local_freq_index)
+    @test ds1.recorded_bands == [band('R', 0), band('R', 1)]
+    @test isempty(ds1.zoom_freqs) && isempty(ds1.zoom_bands)
+    @test ds2.recorded_bands == [band('L', 0), band('R', 0)]
+    @test ds2.zoom_freqs ==
+          [VLBIFiles.DifxZoomFreq(; freq_index=0, npol=1), VLBIFiles.DifxZoomFreq(; freq_index=1, npol=1)]
+    @test ds2.zoom_bands == [band('L', 0), band('L', 1)]
+    product(band_a, band_b) = VLBIFiles.DifxPolProduct(; band_a, band_b)
+    @test only(D.baselines) == VLBIFiles.DifxBaseline(; datastream_a=0, datastream_b=1, freqs=StructArray([
+        VLBIFiles.DifxBaselineFreq(; target_freq=nothing, products=StructArray([product(0, 1)])),
+        VLBIFiles.DifxBaselineFreq(; target_freq=nothing, products=StructArray([product(1, 2), product(1, 3)]))]))
+    @test D.data_files == [["/data/x0.vdif", "/data/x1.vdif"], String[]]
+    @test D.network == [VLBIFiles.DifxNetworkPort(; port="0", tcp_window=0),
+                        VLBIFiles.DifxNetworkPort(; port="eth0", tcp_window=-1500)]
+    D2 = load_input(input)
+    @test D2 == D && isequal(D2, D)
+
+    # difxio parserow strips every byte up to and including space around keys and values, tabs included
+    @test load_input(replace(input, "OUTPUT FORMAT:      SWIN" => "OUTPUT FORMAT\t:\tSWIN\t\x01")) == D
+    # the phased-array file key in the spelling the readers expect
+    @test load_input(replace(input, "PHASED ARRAY CONNFIG FILE:" => "PHASED ARRAY CONFIG FILE: ")) == D
+
+    # the version-specific keys, at every place they can occur: DiFX 2.7 writes both, trunk since 5ae46b4d TARGET FREQ
+    with_gain(text) = replace(text, r"(FREQ OFFSET (\d) \(Hz\):.*\n)" => s"\1GAIN OFFSET \2:      0.500000\n")
+    with_target(text) = replace(text, r"(POL PRODUCTS 0/(\d))" => s"TARGET FREQ 0/\2:    1\n\1")
+    input27 = with_gain(with_target(input))
+    D27 = load_input(input27)
+    @test all(ds -> ds.recorded_freqs.gain_offset == fill(0.5, length(ds.recorded_freqs)), D27.datastreams)
+    @test only(D27.baselines).freqs.target_freq == [1, 1]
+    Dtrunk = load_input(with_target(input))
+    @test all(ds -> all(isnothing, ds.recorded_freqs.gain_offset), Dtrunk.datastreams)
+    @test only(Dtrunk.baselines).freqs.target_freq == [1, 1]
+
+    # number grammars: C ints, and the decimal/exponent forms of the C writers
+    @testset for s in ["-2147483648", "2147483647"]
+        @test only(load_input(replace(input, setkey("NUM BUFFERED FFTS", s))).configs).num_buffered_ffts ==
+              parse(Int, s)
+    end
+    @testset for s in ["0x10", "0o17", "0b1", "+20", "2147483648", "-2147483649", "20.0", "2e1", "1_0"]
+        @test_throws "job.input:22: cannot parse the value `$s` of key `NUM BUFFERED FFTS`" load_input(
+            replace(input, setkey("NUM BUFFERED FFTS", s)))
+    end
+    @testset for (s, v) in ["230000" => 230000.0, "230000." => 230000.0, ".5" => 0.5, "+2.5e+05" => 2.5e5,
+                            "-1E3" => -1000.0, "2.3e5" => 2.3e5]
+        @test load_input(replace(input, setkey("FREQ (MHZ) 0", s))).freqs[1].freq == v * u"MHz"
+    end
+    @testset for s in ["0x1p3", "nan", "-nan", "NaN", "inf", "-Inf", "infinity", "1e400", "1.5f", "1,5", "1.5.0", "e5",
+                       "."]
+        @test_throws "job.input:46: cannot parse the value `$s` of key `FREQ (MHZ) 0`" load_input(
+            replace(input, setkey("FREQ (MHZ) 0", s)))
+    end
+    # the clock offset: one to three numbers joined by `:` without spaces
+    @testset for s in ["0.25:x", "0.25 :0.01", "0.25: 0.01", "0.25::0.01", "0.25:", "1:2:3:4", "nan"]
+        @test_throws "job.input:96: cannot parse the value `$s` of key `CLK OFFSET 1 (us)`" load_input(
+            replace(input, setkey("CLK OFFSET 1 (us)", s)))
+    end
+
+    # value mutations: the full message once per kind, then its location, key and value
+    @testset for (key, value, msg) in [
+        ("NUM CHANNELS 0", "12x8", "job.input:49: cannot parse the value `12x8` of key `NUM CHANNELS 0`"),
+        ("WRITE AUTOCORRS", "T", "job.input:23: cannot parse the value `T` of key `WRITE AUTOCORRS`"),
+        ("SIDEBAND 1", "LOWER", "job.input:58: cannot parse the value `LOWER` of key `SIDEBAND 1`"),
+        ("START SECONDS", "", "job.input:6: cannot parse the value `` of key `START SECONDS`"),
+        ("SIDEBAND 1", "X", "job.input:58: key `SIDEBAND 1` has the value `X`, expected one of `UL`"),
+        ("REC BAND 0 POL", "Q", "job.input:99: key `REC BAND 0 POL` has the value `Q`"),
+        ("ZOOM BAND 1 POL", "l", "job.input:129: key `ZOOM BAND 1 POL` has the value `l`"),
+        # indices outside their tables
+        ("REC FREQ INDEX 1", 2, "job.input:95: key `REC FREQ INDEX 1` is 2, outside the 0-based range of 2 entries"),
+        ("ZOOM BAND 1 INDEX", 2, "job.input:130: key `ZOOM BAND 1 INDEX` is 2,"),
+        ("D/STREAM A BAND 0", 2, "job.input:138: key `D/STREAM A BAND 0` is 2,"),
+        ("D/STREAM B BAND 1", 4, "job.input:144: key `D/STREAM B BAND 1` is 4,"),
+        ("D/STREAM B INDEX 0", 2, "job.input:135: key `D/STREAM B INDEX 0` is 2,"),
+        ("DATASTREAM 1 INDEX", 2, "job.input: a configuration's DATASTREAM INDEX is outside the 2 datastreams"),
+        ("BASELINE 0 INDEX", 1, "job.input: a configuration's BASELINE INDEX is outside the 1 baselines"),
+        ("RULE 1 CONFIG NAME", "other", "job.input:41: key `RULE 1 CONFIG NAME` names no configuration"),
+        # counts that disagree with the entries that follow
+        ("NUM RULES", -1, "job.input:33: key `NUM RULES` is a negative count"),
+        ("FREQ ENTRIES", 3, "job.input:65: expected key `FREQ (MHZ) 2`, found ``"),
+        ("NUM REC POLS 1", 0, "job.input:101: expected key `NUM ZOOM FREQS`, found `REC BAND 1 POL`"),
+        ("NUM FREQS 0", 1,
+         "job.input:140: expected section header `# DATA TABLE #######!`, found `POL PRODUCTS 0/1:   2`"),
+        # the NETWORK TABLE: present exactly when a datastream reads from the network
+        ("DATA SOURCE", "FILE", "job.input:152: unexpected line `# NETWORK TABLE ####!` after the end of the content"),
+    ]
+        @test_throws msg load_input(replace(input, setkey(key, value)))
+    end
+
+    # structural mutations: lines removed, added, renamed or truncated, and the encoding
+    combination(gain, target) = "job.input: GAIN OFFSET at $gain of 3 recorded frequencies and TARGET FREQ at $target"
+    @testset for (text, msg) in [
+        replace(input, "START MJD:          59000\n" => "START MJD:          59000\r\n") =>
+            "job.input:5: carriage return",
+        replace(input, "SRC1,SRC2" => "SRC1,SRCé") => "job.input:34: non-ASCII or invalid UTF-8 byte",
+        replace(input, "SRC1,SRC2" => "SRC1,SRC\xff") => "job.input:34: non-ASCII",
+        replace(input, "BW (MHZ) 0:" => "BANDWIDTH (MHZ) 0:") =>
+            "job.input:47: expected key `BW (MHZ) 0`, found `BANDWIDTH (MHZ) 0`",
+        replace(input, "TSYS:" => "TSYSX:"; count=1) => "job.input:80: expected key `TSYS`, found `TSYSX`",
+        replace(input, "GUARD NANOSECONDS:  2000\n" => "") =>
+            "job.input:18: expected key `GUARD NANOSECONDS`, found `FRINGE ROTN ORDER`",
+        replace(input, "START MJD:          59000\n" => "START MJD:          59000\n"^2) =>
+            "job.input:6: expected key `START SECONDS`, found `START MJD`",
+        replace(input, "PHASED ARRAY CONNFIG FILE:" => "PHASED ARRAY FILE:") =>
+            "job.input:27: expected key `(\"PHASED ARRAY CONNFIG FILE\", \"PHASED ARRAY CONFIG FILE\")`, found " *
+            "`PHASED ARRAY FILE`",
+        replace(input, "FILTERBANK USED:    FALSE" => "FILTERBANK USED"; count=1) =>
+            "job.input:86: key `FILTERBANK USED` is not followed by `:`",
+        first(input, findfirst("CLK OFFSET 1", input)[1] - 1) =>
+            "job.input:96: file ends where key `CLK OFFSET 1 (us)` is expected",
+        first(input, findfirst("# DATA TABLE", input)[1] - 1) =>
+            "job.input:146: file ends where section header `# DATA TABLE #######!` is expected",
+        first(input, findfirst("# NETWORK TABLE", input)[1] - 1) =>
+            "job.input:152: file ends where section header `# NETWORK TABLE ####!`",
+        input * "EXTRA:              1\n" => "job.input:159: unexpected line `EXTRA:              1`",
+        # version-specific keys: at every place or none, in a combination some version writes
+        replace(input, r"(FREQ OFFSET 0 \(Hz\): 0.000000\n)" => s"\1GAIN OFFSET 0:      0.500000\n"; count=1) =>
+            combination(1, 0) * " of 2 baseline frequencies, a combination no DiFX version writes",
+        replace(input, r"(FREQ OFFSET 1 \(Hz\):.*\n)" => s"\1GAIN OFFSET 1:      0.500000\n") => combination(1, 0),
+        with_gain(input) => combination(3, 0),
+        replace(input, r"(POL PRODUCTS 0/1)" => s"TARGET FREQ 0/1:    1\n\1") => combination(0, 1),
+        replace(input27, setkey("TARGET FREQ 0/1", 2)) => "job.input:144: key `TARGET FREQ 0/1` is 2,",
+    ]
+        @test_throws msg load_input(text)
+    end
+end
+
+@testitem "DiFX .calc: strict parsing (unit)" setup=[DifxFiles] begin
+    using Unitful, UnitfulAngles, StaticArrays, Dates
+    load_calc(text) = load_written(VLBIFiles.DifxCalc, "job.calc", text)
+
+    calc = """
+    JOB ID:             7
+    JOB START TIME:     59000.0416667
+    JOB STOP TIME:      59000.0423611
+    DUTY CYCLE:         0.500
+    OBSCODE:            TEST
+    DIFX VERSION:       DiFX-2.7.1
+    DIFX LABEL:         label
+    SUBJOB ID:          0
+    SUBARRAY ID:        0
+    VEX FILE:           job.vex
+    START MJD:          59000.0416667
+    START YEAR:         2020
+    START MONTH:        5
+    START DAY:          31
+    START HOUR:         1
+    START MINUTE:       0
+    START SECOND:       0
+    SPECTRAL AVG:       1
+    TAPER FUNCTION:     UNIFORM
+    NUM TELESCOPES:     1
+    TELESCOPE 0 NAME:   XX
+    TELESCOPE 0 MOUNT:  AZEL
+    TELESCOPE 0 OFFSET (m):0.500000
+    TELESCOPE 0 X (m):  1.000000
+    TELESCOPE 0 Y (m):  2.000000
+    TELESCOPE 0 Z (m):  3.000000
+    TELESCOPE 0 SHELF:  NONE
+    NUM SOURCES:        2
+    SOURCE 0 NAME:      SRC1
+    SOURCE 0 RA:         1.0000000000000000
+    SOURCE 0 DEC:       -0.5000000000000000
+    SOURCE 0 CALCODE:   V
+    SOURCE 0 QUAL:      0
+    SOURCE 1 NAME:      SRC2
+    SOURCE 1 RA:         1.2500000000000000
+    SOURCE 1 DEC:        0.2500000000000000
+    SOURCE 1 CALCODE:   
+    SOURCE 1 QUAL:      1
+    @ a comment between keys
+    NUM SCANS:          1
+    SCAN 0 IDENTIFIER:  No0001
+    SCAN 0 START (S):   0
+    SCAN 0 DUR (S):     60
+    SCAN 0 OBS MODE NAME:mode
+    SCAN 0 UVSHIFT INTERVAL (NS):2000000000
+    SCAN 0 AC AVG INTERVAL (NS):2000000
+    SCAN 0 POINTING SRC:0
+    SCAN 0 NUM PHS CTRS:2
+    SCAN 0 PHS CTR 0:   1
+    SCAN 0 PHS CTR 1:   0
+    NUM EOPS:           1
+    EOP 0 TIME (mjd):   59000
+    EOP 0 TAI_UTC (sec):37
+    EOP 0 UT1_UTC (sec):-0.2000000000000000
+    EOP 0 XPOLE (arcsec): 0.1000000000000000
+    EOP 0 YPOLE (arcsec): 0.3000000000000000
+    NUM SPACECRAFT:     2
+    FRAME:              J2000
+    SPACECRAFT 0 NAME:  SAT
+    SPACECRAFT 0 ROWS:  2
+    SPACECRAFT 0 ROW 0: 59000.041666666666666667 1.00000000000000e+07 2.00000000000000e+06 -3.00000000000000e+06 \
+        1.00000000000000e+03 -2.00000000000000e+03 5.00000000000000e+00
+    SPACECRAFT 0 ROW 1: 59000.042361111111111111 1.00100000000000e+07 1.99000000000000e+06 -3.00500000000000e+06 \
+        1.00100000000000e+03 -2.00100000000000e+03 5.10000000000000e+00
+    SPACECRAFT 1 NAME:  SAT2
+    SPACECRAFT 1 EPHEM: sat2.bsp
+    SPACECRAFT 1 ID:    -12345
+    SPACECRAFT 1 ROWS:  1
+    SPACECRAFT 1 ROW 0: 59000.500000000000000000 4.00000000000000e+07 0.00000000000000e+00 0.00000000000000e+00 \
+        0.00000000000000e+00 3.00000000000000e+03 0.00000000000000e+00
+    IM FILENAME:        job.im
+    FLAG FILENAME:      job.flag
+    """
+
+    C = @inferred load_calc(calc)
+    @test (C.job_id, C.job_start, C.job_stop, C.delay_model, C.duty_cycle) ==
+          (7, 59000.0416667, 59000.0423611, nothing, 0.5)
+    @test (C.obscode, C.difx_version, C.difx_label, C.subjob_id, C.subarray_id, C.vex_file) ==
+          ("TEST", "DiFX-2.7.1", "label", 0, 0, "job.vex")
+    @test C.start == DateTime(2020, 5, 31, 1, 0, 0)
+    @test (C.spectral_avg, C.taper_function, C.im_filename, C.flag_filename) == (1, "UNIFORM", "job.im", "job.flag")
+    @test only(C.telescopes) == VLBIFiles.DifxCalcTelescope(; name="XX", mount="AZEL", axis_offset=0.5u"m",
+        xyz=SVector(1.0, 2.0, 3.0)u"m", shelf="NONE")
+    @test C.sources == [VLBIFiles.DifxSource(; name="SRC1", ra=1.0u"rad", dec=-0.5u"rad", calcode="V", qual=0),
+                        VLBIFiles.DifxSource(; name="SRC2", ra=1.25u"rad", dec=0.25u"rad", calcode="", qual=1)]
+    @test only(C.scans) == VLBIFiles.DifxScan(; identifier="No0001", start=0u"s", duration=60u"s", obs_mode_name="mode",
+        uvshift_interval=2000000000u"ns", ac_avg_interval=2000000u"ns", pointing_src=0, phase_centres=[1, 0])
+    @test only(C.eops) == VLBIFiles.DifxEOP(; mjd=59000, tai_utc=37u"s", ut1_utc=-0.2u"s", xpole=0.1u"arcsecond",
+        ypole=0.3u"arcsecond")
+    sc1, sc2 = C.spacecraft
+    @test (sc1.frame, sc1.name, sc1.ephem, sc1.id) == ("J2000", "SAT", nothing, nothing)
+    @test sc1.rows == [
+        VLBIFiles.DifxSpacecraftRow(; mjd=59000, frac_day=0.041666666666666667, xyz=SVector(1.0e7, 2.0e6, -3.0e6)u"m",
+            velocity=SVector(1000.0, -2000.0, 5.0)u"m/s"),
+        VLBIFiles.DifxSpacecraftRow(; mjd=59000, frac_day=0.042361111111111111,
+            xyz=SVector(1.001e7, 1.99e6, -3.005e6)u"m", velocity=SVector(1001.0, -2001.0, 5.1)u"m/s")]
+    # no FRAME line: the frame is absent
+    @test (sc2.frame, sc2.name, sc2.ephem, sc2.id) == (nothing, "SAT2", "sat2.bsp", "-12345")
+    @test only(sc2.rows) == VLBIFiles.DifxSpacecraftRow(; mjd=59000, frac_day=0.5, xyz=SVector(4.0e7, 0.0, 0.0)u"m",
+        velocity=SVector(0.0, 3000.0, 0.0)u"m/s")
+    @test load_calc(replace(calc, "JOB STOP TIME:      59000.0423611\n" =>
+                                  "JOB STOP TIME:      59000.0423611\nDELAY MODEL:        model.txt\n")).delay_model ==
+          "model.txt"
+    @test load_calc(calc * "@ a comment at the end\n") == C
+
+    # a spacecraft row: `MJD.fraction` and six numbers
+    @test load_calc(replace(calc, setkey("SPACECRAFT 0 ROW 1", "59000.5 1 2 3 4 5 6"))).spacecraft[1].rows[2] ==
+          VLBIFiles.DifxSpacecraftRow(; mjd=59000, frac_day=0.5, xyz=SVector(1.0, 2.0, 3.0)u"m",
+                                      velocity=SVector(4.0, 5.0, 6.0)u"m/s")
+    @testset for s in ["59000.5 1 2 3 4 5", "59000.5 1 2 3 4 5 6 7", "59000 1 2 3 4 5 6", "+59000.5 1 2 3 4 5 6",
+                       "59000.5 1 2 3 4 5 inf"]
+        @test_throws "job.calc:62: cannot parse the value `$s` of key `SPACECRAFT 0 ROW 1`" load_calc(
+            replace(calc, setkey("SPACECRAFT 0 ROW 1", s)))
+    end
+
+    # value mutations: the full message once per kind, then its location, key and value
+    @testset for (key, value, msg) in [
+        # START MJD agrees with START YEAR … SECOND to its 7 decimals
+        ("START MJD", 59000.0416668,
+         "job.calc:11: START MJD 59000.0416668 differs from the START YEAR … SECOND lines, 2020-05-31T01:00:00"),
+        ("START MJD", 59000.0416666, "job.calc:11: START MJD 59000.0416666 differs"),
+        ("START MINUTE", 1, "job.calc:11: START MJD 59000.0416667 differs from the START YEAR … SECOND lines, " *
+                            "2020-05-31T01:01:00"),
+        ("NUM SOURCES", 3, "job.calc:40: expected key `SOURCE 2 NAME`, found `NUM SCANS`"),
+        ("SOURCE 0 RA", "nan", "job.calc:30: cannot parse the value `nan` of key `SOURCE 0 RA`"),
+        ("SCAN 0 POINTING SRC", 2,
+         "job.calc:47: key `SCAN 0 POINTING SRC` is 2, outside the 0-based range of 2 entries"),
+        ("SCAN 0 PHS CTR 1", -1, "job.calc:50: key `SCAN 0 PHS CTR 1` is -1,"),
+    ]
+        @test_throws msg load_calc(replace(calc, setkey(key, value)))
+    end
+    @testset for (text, msg) in [
+        replace(calc, "OBSCODE:            TEST\n" => "") => "job.calc:5: expected key `OBSCODE`, found `DIFX VERSION`",
+        replace(calc, "@ a comment between keys\n" => "@ a comment between keys\n\n") =>
+            "job.calc:40: expected key `NUM SCANS`, found ``",
+        replace(calc, "SPACECRAFT 1 EPHEM: sat2.bsp\n" => "",
+                "SPACECRAFT 1 NAME:  SAT2\n" => "SPACECRAFT 1 NAME:  SAT2\n" * "SPACECRAFT 1 EPHEM: sat2.bsp\n"^2) =>
+            "job.calc:65: expected key `SPACECRAFT 1 ROWS`, found `SPACECRAFT 1 EPHEM`",
+        first(calc, findfirst("FLAG FILENAME", calc)[1] - 1) =>
+            "job.calc:69: file ends where key `FLAG FILENAME` is expected",
+        calc * "EXTRA:              1\n" =>
+            "job.calc:70: unexpected line `EXTRA:              1` after the end of the content",
+        calc * "\n" => "job.calc:70: unexpected line ``",
+    ]
+        @test_throws msg load_calc(text)
+    end
+end
+
+@testitem "DiFX .im: strict parsing (unit)" setup=[DifxFiles] begin
+    using Unitful, Dates
+    load_im(text) = load_written(VLBIFiles.DifxIM, "job.im", text)
+
+    # two-term polynomials: row k of a model holds `k.0 -k.5`, shifted by `offset`
+    rows(prefix, keys; offset=0) =
+        join(["$prefix $key: $(k + offset).0 -$(k + offset).5" for (k, key) in enumerate(keys)], "\n")
+    base_rows = ["DELAY (us)", "DRY (us)", "WET (us)", "AZ"]
+    el_rows = ["EL CORR", "EL GEOM", "PAR ANGLE"]
+    sta_rows = ["STA X (m)", "STA Y (m)", "STA Z (m)"]
+    uvw_rows = ["U (m)", "V (m)", "W (m)"]
+    lm_rows = ["dDELAYdL", "dDELAYdM", "d2DELAYdLdL", "d2DELAYdLdM", "d2DELAYdMdM"]
+    xyz_rows = ["dDELAYdX", "dDELAYdY", "dDELAYdZ", "d2DELAYdXdX", "d2DELAYdXdY", "d2DELAYdXdZ", "d2DELAYdYdY",
+                "d2DELAYdYdZ", "d2DELAYdZdZ"]
+    # scan 0: LM derivatives and two sources; scan 1: XYZ derivatives and station positions; scan 2: two polynomials
+    im = """
+    CALC SERVER:        NONE
+    CALC PROGRAM:       CALCIF2
+    CALC VERSION:       9
+    START YEAR:         2020
+    START MONTH:        5
+    START DAY:          31
+    START HOUR:         1
+    START MINUTE:       0
+    START SECOND:       0
+    POLYNOMIAL ORDER:   1
+    INTERVAL (SECS):    120
+    ABERRATION CORR:    EXACT
+    NUM TELESCOPES:     1
+    TELESCOPE 0 NAME:   XX
+    NUM SCANS:          3
+    SCAN 0 POINTING SRC:SRC1
+    SCAN 0 NUM PHS CTRS:1
+    SCAN 0 PHS CTR 0 SRC:SRC1
+    SCAN 0 NUM POLY:    1
+    SCAN 0 DELTA LM (rad):0.00000100
+    SCAN 0 POLY 0 MJD:  59000
+    SCAN 0 POLY 0 SEC:  3600
+    $(rows("SRC 0 ANT 0", [base_rows; el_rows; uvw_rows; lm_rows]))
+    $(rows("SRC 1 ANT 0", [base_rows; uvw_rows; lm_rows]; offset=20))
+    SCAN 1 POINTING SRC:SRC2
+    SCAN 1 NUM PHS CTRS:0
+    SCAN 1 NUM POLY:    1
+    SCAN 1 DELTA XYZ (m):10.000
+    SCAN 1 POLY 0 MJD:  59000
+    SCAN 1 POLY 0 SEC:  3720
+    $(rows("SRC 0 ANT 0", [base_rows; sta_rows; uvw_rows; xyz_rows]))
+    SCAN 2 POINTING SRC:SRC1
+    SCAN 2 NUM PHS CTRS:0
+    SCAN 2 NUM POLY:    2
+    SCAN 2 POLY 0 MJD:  59000
+    SCAN 2 POLY 0 SEC:  3840
+    $(rows("SRC 0 ANT 0", [base_rows; uvw_rows]))
+    SCAN 2 POLY 1 MJD:  59000
+    SCAN 2 POLY 1 SEC:  3960
+    $(rows("SRC 0 ANT 0", [base_rows; uvw_rows]; offset=40))
+    """
+
+    M = @inferred load_im(im)
+    @test (M.calc_server, M.calc_program, M.calc_version, M.aberration_corr) == ("NONE", "CALCIF2", 9, "EXACT")
+    @test M.start == DateTime(2020, 5, 31, 1, 0, 0)
+    @test (M.poly_order, M.interval, M.telescopes) == (1, 120u"s", ["XX"])
+    s0, s1, s2 = M.scans
+    @test (s0.pointing_src, s0.phase_centre_srcs, s0.delta_lm, s0.delta_xyz) ==
+          ("SRC1", ["SRC1"], 1.0e-6u"rad", nothing)
+    @test (s1.pointing_src, s1.phase_centre_srcs, s1.delta_lm, s1.delta_xyz) == ("SRC2", String[], nothing, 10.0u"m")
+    @test (s2.pointing_src, s2.phase_centre_srcs, s2.delta_lm, s2.delta_xyz) == ("SRC1", String[], nothing, nothing)
+    @test (s0.polys.mjd, s0.polys.sec, s1.polys.sec, s2.polys.mjd, s2.polys.sec) ==
+          ([59000], [3600u"s"], [3720u"s"], [59000, 59000], [3840, 3960]u"s")
+    @test size(only(s0.polys).models) == (1, 2) && size(only(s1.polys).models) == (1, 1)
+    @test all(p -> size(p.models) == (1, 1), s2.polys)
+    poly(k) = [k, -k - 0.5]
+    m00, m01 = only(s0.polys).models[1, :]
+    @test m00 == VLBIFiles.DifxIMModel(; delay=poly(1), dry=poly(2), wet=poly(3), az=poly(4), el_corr=poly(5),
+        el_geom=poly(6), par_angle=poly(7), sta=nothing, u=poly(8), v=poly(9),
+        w=poly(10), lm=VLBIFiles.DifxIMLMDerivatives(; ddelay_dl=poly(11), ddelay_dm=poly(12), d2delay_dldl=poly(13),
+            d2delay_dldm=poly(14), d2delay_dmdm=poly(15)),
+        xyz=nothing)
+    @test m01 == VLBIFiles.DifxIMModel(; delay=poly(21), dry=poly(22), wet=poly(23), az=poly(24), el_corr=nothing,
+        el_geom=nothing, par_angle=nothing, sta=nothing, u=poly(25), v=poly(26),
+        w=poly(27), lm=VLBIFiles.DifxIMLMDerivatives(; ddelay_dl=poly(28), ddelay_dm=poly(29), d2delay_dldl=poly(30),
+            d2delay_dldm=poly(31), d2delay_dmdm=poly(32)),
+        xyz=nothing)
+    @test only(only(s1.polys).models) == VLBIFiles.DifxIMModel(; delay=poly(1), dry=poly(2), wet=poly(3), az=poly(4),
+        el_corr=nothing, el_geom=nothing, par_angle=nothing, sta=(; x=poly(5), y=poly(6), z=poly(7)), u=poly(8),
+        v=poly(9), w=poly(10), lm=nothing,
+        xyz=VLBIFiles.DifxIMXYZDerivatives(; ddelay_dx=poly(11), ddelay_dy=poly(12), ddelay_dz=poly(13),
+            d2delay_dxdx=poly(14), d2delay_dxdy=poly(15), d2delay_dxdz=poly(16), d2delay_dydy=poly(17),
+            d2delay_dydz=poly(18), d2delay_dzdz=poly(19)))
+    @test map(p -> only(p.models).delay, s2.polys) == [poly(1), poly(41)]
+    @test map(p -> only(p.models).w, s2.polys) == [poly(7), poly(47)]
+
+    # value mutations: the full message once per kind, then its location, key and value
+    @testset for (key, value, msg) in [
+        ("SRC 0 ANT 0 AZ", "4.0", "job.im:26: key `SRC 0 ANT 0 AZ` has 1 values, expected 2"),
+        ("SRC 0 ANT 0 WET (us)", "3.0 x", "job.im:25: cannot parse the value `3.0 x` of key `SRC 0 ANT 0 WET (us)`"),
+        ("SRC 0 ANT 0 WET (us)", "3.0 nan",
+         "job.im:25: cannot parse the value `3.0 nan` of key `SRC 0 ANT 0 WET (us)`"),
+        ("SCAN 2 NUM POLY", 3, "job.im:96: file ends where key `SCAN 2 POLY 2 MJD` is expected"),
+        ("NUM TELESCOPES", -1, "job.im:13: key `NUM TELESCOPES` is a negative count"),
+        ("POLYNOMIAL ORDER", -1, "job.im:10: key `POLYNOMIAL ORDER` is a negative count"),
+    ]
+        @test_throws msg load_im(replace(im, setkey(key, value)))
+    end
+    @testset for (text, msg) in [
+        replace(im, "SRC 0 ANT 0 U (m): 8.0 -8.5\n" => ""; count=1) =>
+            "job.im:30: expected key `SRC 0 ANT 0 U (m)`, found `SRC 0 ANT 0 V (m)`",
+        replace(im, "SRC 1 ANT 0 dDELAYdM: 29.0 -29.5\n" => "") =>
+            "job.im:46: expected key `SRC 1 ANT 0 dDELAYdM`, found `SRC 1 ANT 0 d2DELAYdLdL`",
+        # an antenna's rows omitted, as writeDifxIM does for an antenna without a model
+        replace(im, setkey("NUM TELESCOPES", 2),
+                "TELESCOPE 0 NAME:   XX\n" => "TELESCOPE 0 NAME:   XX\nTELESCOPE 1 NAME:   YY\n") =>
+            "job.im:39: expected key `SRC 0 ANT 1 DELAY (us)`, found `SRC 1 ANT 0 DELAY (us)`",
+        # station positions: all three or none
+        replace(im, "SRC 0 ANT 0 STA X (m): 5.0 -5.5\n" => "") =>
+            "job.im:60: expected key `SRC 0 ANT 0 U (m)`, found `SRC 0 ANT 0 STA Y (m)`",
+        replace(im, "SRC 0 ANT 0 STA Z (m): 7.0 -7.5\n" => "") =>
+            "job.im:62: expected key `SRC 0 ANT 0 STA Z (m)`, found `SRC 0 ANT 0 U (m)`",
+        # derivative rows exactly with their DELTA, at most one DELTA per scan
+        replace(im, "SCAN 0 DELTA LM (rad):0.00000100\n" =>
+                    "SCAN 0 DELTA LM (rad):0.00000100\nSCAN 0 DELTA XYZ (m):10.000\n") =>
+            "job.im:21: scan 0 has both DELTA LM and DELTA XYZ",
+        replace(im, "SCAN 0 DELTA LM (rad):0.00000100\n" => "") =>
+            "job.im:32: expected key `SRC 1 ANT 0 DELAY (us)`, found `SRC 0 ANT 0 dDELAYdL`",
+        replace(im, "SCAN 1 DELTA XYZ (m):10.000\n" => "") =>
+            "job.im:65: expected key `SCAN 2 POINTING SRC`, found `SRC 0 ANT 0 dDELAYdX`",
+        replace(im, "SCAN 1 DELTA XYZ (m):10.000" => "SCAN 1 DELTA LM (rad):0.00000100") =>
+            "job.im:66: expected key `SRC 0 ANT 0 dDELAYdL`, found `SRC 0 ANT 0 dDELAYdX`",
+        replace(im, "SCAN 2 NUM POLY:    2" => "SCAN 2 NUM POLY:    2\nSCAN 2 DELTA LM (rad):0.00000100") =>
+            "job.im:88: expected key `SRC 0 ANT 0 dDELAYdL`, found `SCAN 2 POLY 1 MJD`",
+        im * "EXTRA:              1\n" =>
+            "job.im:96: unexpected line `EXTRA:              1` after the end of the content",
+    ]
+        @test_throws msg load_im(text)
+    end
+end
+
 @testitem "_" begin
     import Aqua
     Aqua.test_all(VLBIFiles; ambiguities=false, piracies=false)

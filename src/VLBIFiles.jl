@@ -16,9 +16,10 @@ using AxisKeys: keyless_unname
 using AxisKeys.IntervalSets
 using StaticArrays
 using StructArrays
+using StructHelpers: @batteries
 using AccessorsExtra
 using DelimitedFiles: readdlm
-using DateFormats: julian_day
+using DateFormats: julian_day, modified_julian_day
 using PyFormattedStrings
 using Statistics
 using Uncertain
@@ -53,6 +54,10 @@ include("idi_tables.jl")
 include("fitsimage.jl")
 include("difmap_files.jl")
 include("alist.jl")
+include("difx/lines.jl")
+include("difx/input.jl")
+include("difx/calc.jl")
+include("difx/im.jl")
 include("loading.jl")
 include("ngehtsim_data.jl")
 
