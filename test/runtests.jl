@@ -3138,7 +3138,7 @@ end
 
 @testmodule DifxFiles begin
     using VLBIFiles
-    export load_written, setkey, swin_record, FREQS, DATASTREAMS, TELESCOPES
+    export load_written, setkey, swin_record, difx_input, difx_calc, difx_job, FREQS, DATASTREAMS, TELESCOPES
 
     "`load(T, path, args...)` of `content` written to a file `name` in a new directory."
     load_written(T, name, content, args...) =
@@ -3159,6 +3159,10 @@ end
         take!(io)
     end
 
+    kv(pairs...) = join("$k: $v\n" for (k, v) in pairs)
+    # `f(i, x)` for the 0-based index `i` of each `x`
+    each(f, xs) = join(f(i - 1, x) for (i, x) in enumerate(xs))
+
     # entries 0 and 1, and entry 2 below them; 4 output channels each
     const FREQS = [(; mhz=230000, bw=64, sideband='U', nchan=8, avg=2),
                    (; mhz=230064, bw=64, sideband='U', nchan=8, avg=2),
@@ -3167,6 +3171,88 @@ end
                          (; telescope=1, pols="RL", recorded=[0, 1], zoom=Int[])]
     const TELESCOPES = [(; name="AA", mount="AZEL", offset=0.0, xyz=(1000000.25, -2000000.5, 3000000.75)),
                         (; name="BB", mount="EQUA", offset=1.5, xyz=(-4.0e6, 5.0e6, -6.0e6))]
+
+    """
+    `.input` of a DiFX 2.6 job, or 2.7 with `target`, with one baseline of datastreams 0 and 1: its frequency `f`
+    correlates bands `a .+ (0, 0, 1, 1)` and `b .+ (0, 1, 0, 1)`, `(a, b) = bands[f]`.
+    """
+    function difx_input(; freqs=FREQS, datastreams=DATASTREAMS, bands=[(0, 0), (2, 2)], target=nothing, nconfig=1,
+                        pulsar=false)
+        config(c) = kv("CONFIG NAME" => "cfg$c", "INT TIME (SEC)" => 0.5, "SUBINT NANOSECONDS" => 3200000,
+            "GUARD NANOSECONDS" => 2000, "FRINGE ROTN ORDER" => 1, "ARRAY STRIDE LENGTH" => 0,
+            "XMAC STRIDE LENGTH" => 0, "NUM BUFFERED FFTS" => 20, "WRITE AUTOCORRS" => "TRUE",
+            "PULSAR BINNING" => pulsar ? "TRUE" : "FALSE",
+            (pulsar ? ("PULSAR CONFIG FILE" => "job.binconfig",) : ())..., "PHASED ARRAY" => "FALSE",
+            ("DATASTREAM $d INDEX" => d for d in eachindex(datastreams) .- 1)..., "BASELINE 0 INDEX" => 0)
+        freq(i, f) = kv("FREQ (MHZ) $i" => f.mhz, "BW (MHZ) $i" => f.bw, "SIDEBAND $i" => f.sideband,
+            "NUM CHANNELS $i" => f.nchan, "CHANS TO AVG $i" => f.avg, "OVERSAMPLE FAC. $i" => 1,
+            "DECIMATION FAC. $i" => 1, "PHASE CALS $i OUT" => 0)
+        telescope(i, t) = kv("TELESCOPE NAME $i" => t.name, "CLOCK REF MJD $i" => 59000.0, "CLOCK POLY ORDER $i" => 0,
+            "CLOCK COEFF $i/0" => 0.0)
+        gain(j) = isnothing(target) ? () : ("GAIN OFFSET $j" => 1.0,)
+        function datastream(_, d)
+            polbands(kind, fs) = each((k, (j, p)) -> kv("$kind BAND $k POL" => p, "$kind BAND $k INDEX" => j),
+                                      [(j, p) for j in eachindex(fs) .- 1 for p in d.pols])
+            kv("TELESCOPE INDEX" => d.telescope, "TSYS" => 0.0, "DATA FORMAT" => "VDIF", "QUANTISATION BITS" => 2,
+               "DATA FRAME SIZE" => 8032, "DATA SAMPLING" => "REAL", "DATA SOURCE" => "FILE",
+               "FILTERBANK USED" => "FALSE", "PHASE CAL INT (MHZ)" => 0, "NUM RECORDED FREQS" => length(d.recorded)) *
+            each((j, f) -> kv("REC FREQ INDEX $j" => f, "CLK OFFSET $j (us)" => 0.0, "FREQ OFFSET $j (Hz)" => 0.0,
+                              gain(j)..., "NUM REC POLS $j" => length(d.pols)), d.recorded) *
+            polbands("REC", d.recorded) * kv("NUM ZOOM FREQS" => length(d.zoom)) *
+            each((j, f) -> kv("ZOOM FREQ INDEX $j" => f, "NUM ZOOM POLS $j" => length(d.pols)), d.zoom) *
+            polbands("ZOOM", d.zoom)
+        end
+        baseline_freq(f, (a, b)) = kv((isnothing(target) ? () : ("TARGET FREQ 0/$f" => target[f+1],))...,
+            "POL PRODUCTS 0/$f" => 4,
+            (p for k in 0:3 for p in ("D/STREAM A BAND $k" => a + k ÷ 2, "D/STREAM B BAND $k" => b + k % 2))...)
+        join([
+            "# COMMON SETTINGS ##!\n" * kv("CALC FILENAME" => "/correlator/job.calc",
+                "CORE CONF FILENAME" => "/correlator/job.threads", "EXECUTE TIME (SEC)" => 60, "START MJD" => 59000,
+                "START SECONDS" => 3600, "ACTIVE DATASTREAMS" => length(datastreams), "ACTIVE BASELINES" => 1,
+                "VIS BUFFER LENGTH" => 40, "OUTPUT FORMAT" => "SWIN", "OUTPUT FILENAME" => "/correlator/job.difx"),
+            "# CONFIGURATIONS ###!\n" * kv("NUM CONFIGURATIONS" => nconfig) * join(config.(1:nconfig)),
+            "# RULES ############!\n" * kv("NUM RULES" => 1, "RULE 0 CONFIG NAME" => "cfg1"),
+            "# FREQ TABLE #######!\n" * kv("FREQ ENTRIES" => length(freqs)) * each(freq, freqs),
+            "# TELESCOPE TABLE ##!\n" * kv("TELESCOPE ENTRIES" => length(TELESCOPES)) * each(telescope, TELESCOPES),
+            "# DATASTREAM TABLE #!\n" * kv("DATASTREAM ENTRIES" => length(datastreams), "DATA BUFFER FACTOR" => 32,
+                "NUM DATA SEGMENTS" => 8) * each(datastream, datastreams),
+            "# BASELINE TABLE ###!\n" * kv("BASELINE ENTRIES" => 1, "D/STREAM A INDEX 0" => 0,
+                "D/STREAM B INDEX 0" => 1, "NUM FREQS 0" => length(bands)) * each(baseline_freq, bands),
+            "# DATA TABLE #######!\n" * each((d, _) -> kv("D/STREAM $d FILES" => 0), datastreams),
+        ], "\n")
+    end
+
+    "The `.calc` of the job of [`difx_input`](@ref): sources SRC1 and SRC2, one scan of SRC2."
+    difx_calc(; telescopes=TELESCOPES) =
+        kv("JOB ID" => 1, "JOB START TIME" => 59000.0416667, "JOB STOP TIME" => 59000.0423611, "OBSCODE" => "TEST",
+           "DIFX VERSION" => "DiFX-2.6.2", "SUBJOB ID" => 0, "SUBARRAY ID" => 0, "START MJD" => 59000.0416667,
+           "START YEAR" => 2020, "START MONTH" => 5, "START DAY" => 31, "START HOUR" => 1, "START MINUTE" => 0,
+           "START SECOND" => 0, "SPECTRAL AVG" => 1, "TAPER FUNCTION" => "UNIFORM",
+           "NUM TELESCOPES" => length(telescopes)) *
+        each((i, t) -> kv("TELESCOPE $i NAME" => t.name, "TELESCOPE $i MOUNT" => t.mount,
+                          "TELESCOPE $i OFFSET (m)" => t.offset, "TELESCOPE $i X (m)" => t.xyz[1],
+                          "TELESCOPE $i Y (m)" => t.xyz[2], "TELESCOPE $i Z (m)" => t.xyz[3],
+                          "TELESCOPE $i SHELF" => "NONE"), telescopes) *
+        kv("NUM SOURCES" => 2, "SOURCE 0 NAME" => "SRC1", "SOURCE 0 RA" => 1.0, "SOURCE 0 DEC" => -0.5,
+           "SOURCE 0 CALCODE" => "V", "SOURCE 0 QUAL" => 0, "SOURCE 1 NAME" => "SRC2", "SOURCE 1 RA" => 1.25,
+           "SOURCE 1 DEC" => 0.25, "SOURCE 1 CALCODE" => "", "SOURCE 1 QUAL" => 0, "NUM SCANS" => 1,
+           "SCAN 0 IDENTIFIER" => "No0001", "SCAN 0 START (S)" => 0, "SCAN 0 DUR (S)" => 60,
+           "SCAN 0 OBS MODE NAME" => "mode", "SCAN 0 UVSHIFT INTERVAL (NS)" => 2000000000,
+           "SCAN 0 AC AVG INTERVAL (NS)" => 2000000, "SCAN 0 POINTING SRC" => 1, "SCAN 0 NUM PHS CTRS" => 1,
+           "SCAN 0 PHS CTR 0" => 1, "NUM EOPS" => 0, "NUM SPACECRAFT" => 0, "IM FILENAME" => "/correlator/job.im",
+           "FLAG FILENAME" => "/correlator/job.flag")
+
+    "A job directory as DiFX lays it out, its SWIN files of `records`; the paths written in the `.input` are not used."
+    function difx_job(records; input=difx_input(), calc=difx_calc(), difx_files=["DIFX_59000_003600.s0000.b0000"])
+        dir = mktempdir()
+        write(joinpath(dir, "job.input"), input)
+        isnothing(calc) || write(joinpath(dir, "job.calc"), calc)
+        if !isnothing(difx_files)
+            d = mkdir(joinpath(dir, "job.difx"))
+            foreach(f -> write(joinpath(d, f), reduce(vcat, records)), difx_files)
+        end
+        joinpath(dir, "job.input")
+    end
 end
 
 @testitem "DiFX .input, DiFX 2.6.2 (e21f19-1-b4_1014)" tags=[:external_data] setup=[TestData] begin
@@ -4249,6 +4335,340 @@ end
     @test findall(resident(data)) == want
     @test_throws BoundsError VLBIFiles.prefetch!(col, [9])
     @test_throws BoundsError VLBIFiles.prefetch!(col, [0])
+
+    # job rows of 1.5-page records, 0-based, even ones page-aligned: row 1 has 4 | 0, 1, row 2 has 2 | 3, row 3 has 6
+    counts = [1, 2, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0]
+    data = evicted(7 * 3P ÷ 2)
+    cells = VLBIFiles.DifxCells(data, 3P ÷ 2, 1, 1, cumsum([1; counts]), [4, 0, 1, 2, 3, 6])
+    @test VLBIFiles.prefetch!(cells, [3, 1]) === nothing
+    want = [1, 2, 3, 7, 8, 10, 11]
+    @test timedwait(() -> all(resident(data)[want]), 10) === :ok
+    @test findall(resident(data)) == want
+    @test_throws BoundsError VLBIFiles.prefetch!(cells, [4])
+end
+
+@testitem "DiFX job, DiFX 2.6.2 (e21f19-1-b4_1014)" tags=[:external_data] setup=[TestData] begin
+    using Unitful, StaticArrays, AxisKeys, Dates, SkyCoords
+    using VLBIFiles: frequencies
+    # expected values from the .input and .calc text, SWIN record numbers from Python `struct`, not from the reader
+    path = testdata("difx/e21f19-1-b4_1014.input")
+    @test VLBIFiles.guess_type(path) == VLBIFiles.DifxJob
+    @test VLBIFiles.load(path) isa VLBIFiles.DifxJob
+    job = @inferred VLBIFiles.load(VLBIFiles.DifxJob, path)
+
+    # FREQ TABLE entries 35…66: 58 MHz, 3712 channels averaged 32 at a time
+    fws = job.freq_windows
+    @test length(fws) == 32 && job.out_freqs == 35:66
+    @test map(fw -> fw.freq, fws[[1, 2, 32]]) == [348662.796875, 348721.390625, 350479.203125]u"MHz"
+    @test all(fw -> fw.width == 58u"MHz" && fw.nchan == 116 && fw.sideband == 1, fws)
+    @test frequencies(fws[1])[[1, 2, 116]] ≈ [348663.0390625, 348663.5390625, 348720.5390625]u"MHz" rtol=1e-15
+    @test frequencies(fws[32])[1] ≈ 350479.4453125u"MHz" rtol=1e-15
+
+    arr = only(job.ant_arrays)
+    @test collect(keys(arr.antennas)) == [1, 2]
+    aa, pv = arr.antennas[1], arr.antennas[2]
+    @test (aa.name, aa.poltypes, aa.mount_type) == (:AA, (:X, :Y), VLBIFiles.VLBIData.AntennaMountType.AltAzimuth)
+    @test (pv.name, pv.poltypes, pv.mount_type) == (:PV, (:R, :L), VLBIFiles.VLBIData.AntennaMountType.AltAzimuth)
+    @test aa.xyz == [2225061.2846, -5440061.73794, -2481681.15054]
+    @test pv.xyz == [5088967.74544, -301681.18586, 3825012.20561]
+    @test all(isnan, aa.feed_offsets) && all(isnan, arr.array_xyz) && isnan(arr.freq) && arr.name == ""
+
+    srcs = @inferred VLBIFiles.sources(job)
+    @test collect(keys(srcs)) == [0]
+    @test srcs[0].name == Symbol("J1512-0905") && srcs[0].coords == ICRSCoords(3.9830255526277658, -0.1588241368270801)
+
+    wt = @inferred uvtable_wide(job)
+    @test length(wt) == 6
+    @test wt.baseline == Baseline.([(:AA, :AA), (:AA, :PV), (:PV, :PV), (:AA, :AA), (:AA, :PV), (:PV, :PV)])
+    @test wt.datetime == repeat([DateTime(2021, 4, 19, 3, 28, 0, 200), DateTime(2021, 4, 19, 3, 28, 0, 600)], inner=3)
+    @test wt.uvw[2] == -SVector(5888990.257731577, 6186720.365735453, -1191100.0992704253)u"m"
+    @test wt.uvw[5] == -SVector(5888984.748484522, 6186693.015737887, -1191269.4022103674)u"m"
+    @test all(iszero, wt.uvw[[1, 3, 4, 6]])
+    @test all(==(Symbol("J1512-0905")), wt.source) && all(iszero, wt.source_id)
+    @test all(==(0.4u"s"), wt.int_time)
+
+    nch = 116
+    chans(band) = (band - 1) * nch .+ (1:nch)
+    # X/Y at AA, R/L at PV: the circular nominal labels of the slot pairs
+    @test axiskeys(wt.visibility[1], :stokes) == axiskeys(wt.weight[1], :stokes) == [:RR, :LL, :RL, :LR]
+    @test axiskeys(wt.visibility[1], :freq) == axiskeys(wt.weight[1], :freq) == frequencies(fws)
+    @test size(wt.visibility[1]) == size(wt.weight[1]) == (4, 32 * nch)
+    # cells with records, per row: the slot pairs of all 32 bands, except band 32 (FREQ TABLE entry 66) at PV
+    @test [count(>(0), wt.weight[r][:, 1:nch:end]) for r in 1:6] == [128, 124, 124, 128, 124, 124]
+    @test all(r -> all(iszero, wt.weight[r][:, chans(32)]) && all(iszero, wt.visibility[r][:, chans(32)]), (2, 3, 5, 6))
+
+    # cells as the sum of their SWIN records: (row, band, slot pair), record numbers, weight
+    t = VLBIFiles.load(VLBIFiles.DifxSwin, job.swin_path, job.input)
+    @testset for ((r, b, s), recnos, w) in [
+        # AA X, Y × PV R, L of FREQ TABLE entry 35: slot pairs (1,1), (2,2), (1,2), (2,1)
+        ((2, 1, 1), [160], 0.9632f0), ((2, 1, 2), [191], 0.9632f0), ((2, 1, 3), [129], 0.9632f0),
+        ((2, 1, 4), [222], 0.9632f0),
+        # autocorrelations: PV RR and RL of entry 65, AA XY of entry 50
+        ((6, 31, 1), [752], 1f0), ((6, 31, 3), [721], 1f0), ((1, 16, 3), [48], 0.9632f0),
+    ]
+        @test wt.visibility[r][s, chans(b)] == sum(t.visibility[recnos])
+        @test all(==(w), wt.weight[r][s, chans(b)])
+    end
+
+    # per channel, the 2×2 matrix of receptor slots: [XR XL; YR YL] on AA–PV
+    C = coherencymatrices(wt.visibility)
+    @test (@inferred C[2])[1] == [t.visibility[160][1] t.visibility[129][1]; t.visibility[222][1] t.visibility[191][1]]
+    @test (@inferred C[2][1]) isa SMatrix{2,2,ComplexF32}
+    W = coherencymatrices(wt.weight)
+    @test W[2][1] == fill(0.9632f0, 2, 2) && W[2][chans(32)[1]] == zeros(2, 2)
+    @test (@inferred wt.visibility[2])[3, 1] === (@inferred wt.visibility[2][3, 1]) === t.visibility[129][1]
+    @test (@inferred wt.weight[2])[3, 1] === (@inferred wt.weight[2][3, 1]) === 0.9632f0
+
+    # samples are read from the file on access: a sample changed after the load is seen; in a copy of the test data
+    dir = cp(testdata("difx"), joinpath(mktempdir(), "difx"))
+    wt2 = uvtable_wide(VLBIFiles.load(joinpath(dir, "e21f19-1-b4_1014.input")))
+    # records are 74 + 116·8 = 1002 bytes; record 129 is AA X × PV L of band 1 in the first integration
+    open(joinpath(dir, "e21f19-1-b4_1014.difx/DIFX_59323_012480.s0000.b0000"), "r+") do io
+        seek(io, 128 * 1002 + 74)
+        write(io, htol(1.5f0), htol(-2.5f0))
+    end
+    @test wt2.visibility[2][3, 1] == 1.5f0 - 2.5f0im
+    @test wt2.visibility[2][3, 2] == wt.visibility[2][3, 2]
+end
+
+@testitem "DiFX job: prefetch! (b4_1014)" tags=[:external_data] setup=[TestData, PageCache] skip=!Sys.islinux() begin
+    using VLBIFiles: Mmap
+    # a copy, so that the file evicted is in the temporary directory
+    dir = cp(testdata("difx"), joinpath(mktempdir(), "difx"))
+    wt = uvtable_wide(VLBIFiles.load(joinpath(dir, "e21f19-1-b4_1014.input")))
+    data = parent(wt.visibility).data
+    evict!(data, joinpath(dir, "e21f19-1-b4_1014.difx/DIFX_59323_012480.s0000.b0000"))
+    # in memory: nothing to read
+    @test VLBIFiles.prefetch!(wt.weight, [1, 2]) === nothing
+    @test !any(resident(data))
+    # through a view of the coherency matrices; row 2 holds the 1002-byte records 129…252
+    @test VLBIFiles.prefetch!(view(coherencymatrices(wt.visibility), [1, 2, 4]), [2]) === nothing
+    want = fld(128 * 1002, Mmap.PAGESIZE) + 1 : cld(252 * 1002, Mmap.PAGESIZE)
+    @test timedwait(() -> all(resident(data)[want]), 10) === :ok
+    @test findall(resident(data)) == want
+    @test_throws BoundsError VLBIFiles.prefetch!(wt.visibility, [7])
+end
+
+@testitem "DiFX job, DiFX 2.7.1 (e21f19-1-b2_1014)" tags=[:external_data] setup=[TestData] begin
+    using Unitful, StaticArrays, AxisKeys, Dates
+    using VLBIFiles: frequencies
+    # expected values from the .input and .calc text, SWIN record numbers from Python `struct`, not from the reader
+    job = @inferred VLBIFiles.load(VLBIFiles.DifxJob, testdata("difx/e21f19-1-b2_1014.input"))
+
+    # the TARGET FREQ values of the BASELINE TABLE: FREQ TABLE entries 67…98, 58 MHz, 3712 channels averaged 32
+    fws = job.freq_windows
+    @test length(fws) == 32 && job.out_freqs == 67:98
+    @test map(fw -> fw.freq, fws[[1, 10, 32]]) == [338420.609375, 337893.265625, 336604.203125]u"MHz"
+    @test all(fw -> fw.width == 58u"MHz" && fw.nchan == 116 && fw.sideband == 1 && fw.crpix == 0.515625, fws)
+
+    ants = only(job.ant_arrays).antennas
+    @test [a.name for a in ants] == [:AA, :NN, :PV] && [a.poltypes for a in ants] == [(:X, :Y), (:R, :L), (:R, :L)]
+    @test ants[2].xyz == [4523993.3697, 467949.1227, 4460328.5248]
+
+    wt = @inferred uvtable_wide(job)
+    bls = Baseline.([(:AA, :AA), (:AA, :NN), (:AA, :PV), (:NN, :NN), (:NN, :PV), (:PV, :PV)])
+    @test wt.baseline == [bls; bls]
+    @test wt.datetime == repeat([DateTime(2021, 4, 19, 3, 28, 0, 200), DateTime(2021, 4, 19, 3, 28, 0, 600)], inner=6)
+    @test wt.uvw[[2, 3, 5]] == [-SVector(6259088.525912709, 6672861.523171106, -2161580.3970225058)u"m",
+                                -SVector(5888990.257731577, 6186720.365735453, -1191100.0992704253)u"m",
+                                -SVector(-370098.26818113076, -486141.15743565466, 970480.2977520805)u"m"]
+    @test wt.uvw[11] == -SVector(-370072.5864828937, -486139.47872141097, 970490.933033416)u"m"
+
+    nch = 116
+    chans(band) = (band - 1) * nch .+ (1:nch)
+    # NN has no record of bands 29…32 (FREQ TABLE entries 95…98)
+    @test [count(>(0), wt.weight[r][:, 1:nch:end]) for r in 1:12] == repeat([128, 112, 128, 112, 112, 128], 2)
+    nn_missing = chans(29)[1]:chans(32)[end]
+    @test all(r -> all(iszero, wt.weight[r][:, nn_missing]) && all(iszero, wt.visibility[r][:, nn_missing]),
+              (2, 4, 5, 8, 10, 11))
+
+    # cells as the sum of their SWIN records: (row, band, slot pair), record numbers, weight (the records' sum)
+    t = VLBIFiles.load(VLBIFiles.DifxSwin, job.swin_path, job.input)
+    @testset for ((r, b, s), recnos, w) in [
+        # FREQ TABLE entry 76, two records each: NN L × PV L, NN R × PV R, NN R × L, AA Y × NN R
+        ((5, 10, 2), [498, 509], 0.96784f0), ((11, 10, 1), [1298, 1336], 1f0), ((4, 10, 3), [431, 478], 0.976f0),
+        ((2, 10, 4), [216, 244], 0.9632f0),
+        # one record each: AA Y × PV L and AA X × NN R of entry 70
+        ((3, 4, 2), [312], 0.9632f0), ((2, 4, 1), [180], 0.9632f0),
+    ]
+        @test wt.visibility[r][s, chans(b)] == sum(t.visibility[recnos])
+        @test all(==(w), wt.weight[r][s, chans(b)])
+    end
+    # records 498 and 509 overlap at sample 6 only: their Float32 sum
+    @test wt.visibility[5][2, chans(10)[6]] == 0.0004933565f0 - 0.003569773f0im
+end
+
+@testitem "DiFX job: structure and strictness (unit)" setup=[DifxFiles] begin
+    using Unitful, StaticArrays, AxisKeys, Dates, SkyCoords, Accessors
+    using VLBIFiles: frequencies
+
+    U0, U1 = (1.5e6, -2.25e6, 3.0e5), (1.25e6, -2.5e6, 3.5e5)
+    rec(; baseline, mjd=59000, seconds=3600.25, freq, pol, weight, uvw=U0, vis, source=1) =
+        swin_record(; baseline, mjd, seconds, config=0, source, freq, pol, bin=0, weight, uvw, vis)
+    auto(; kw...) = rec(; uvw=(0.0, 0.0, 0.0), kw...)
+    xr(vis; kw...) = rec(; baseline=258, freq=0, pol="XR", weight=1.0, vis, kw...)
+    recs = [
+        rec(baseline=258, freq=0, pol="XR", weight=0.5, vis=ComplexF32[1, 2, 3, 4]),
+        rec(baseline=258, freq=0, pol="YL", weight=0.75, vis=ComplexF32[5im, 6im, 7im, 8im]),
+        # one cell in two records, whose samples meet at sample 3, where both hold a partial sum
+        rec(baseline=258, freq=1, pol="XL", weight=0.25, vis=ComplexF32[1 + im, -1, 0.5, 0]),
+        auto(baseline=257, freq=0, pol="XY", weight=1.0, vis=ComplexF32[9, 9, 9, 9 - im]),
+        rec(baseline=258, freq=1, pol="XL", weight=0.125, vis=ComplexF32[0, 0, 1.5, 2 - 2im]),
+        auto(baseline=514, freq=1, pol="LR", weight=1.0, vis=ComplexF32[1, 2, 3, 4] .* im),
+        rec(baseline=258, seconds=3600.75, freq=0, pol="YR", weight=0.5, uvw=U1, vis=ComplexF32[-1, -2, -3, -4]),
+    ]
+    load_job(records; kw...) = VLBIFiles.load(VLBIFiles.DifxJob, difx_job(records; kw...))
+
+    path = difx_job(recs)
+    @test VLBIFiles.guess_type(path) == VLBIFiles.DifxJob
+    @test VLBIFiles.load(path) isa VLBIFiles.DifxJob
+    j = @inferred VLBIFiles.load(VLBIFiles.DifxJob, path)
+
+    # DiFX 2.6: the entries of the bands correlated, 0 and 1; centres f + (2k + 1/2)·8 MHz
+    @test j.out_freqs == [0, 1]
+    @test frequencies(j.freq_windows) ≈
+          [230004, 230020, 230036, 230052, 230068, 230084, 230100, 230116]u"MHz" rtol=1e-15
+    @test [(fw.ix, fw.nchan, fw.crpix, fw.width) for fw in j.freq_windows] ==
+          [(1, 4, 0.75, 64u"MHz"), (2, 4, 0.75, 64u"MHz")]
+    ants = only(j.ant_arrays).antennas
+    @test collect(keys(ants)) == [1, 2]
+    @test [(a.name, a.poltypes, a.mount_type) for a in ants] ==
+          [(:AA, (:X, :Y), VLBIFiles.VLBIData.AntennaMountType.AltAzimuth),
+           (:BB, (:R, :L), VLBIFiles.VLBIData.AntennaMountType.Equatorial)]
+    @test ants[1].xyz == [1000000.25, -2000000.5, 3000000.75] && ants[2].xyz == [-4e6, 5e6, -6e6]
+    srcs = @inferred VLBIFiles.sources(j)
+    @test collect(keys(srcs)) == [0, 1] && [s.name for s in srcs] == [:SRC1, :SRC2]
+    @test srcs[1].coords == ICRSCoords(1.25, 0.25)
+
+    wt = @inferred uvtable_wide(j)
+    @test wt.baseline == Baseline.([(:AA, :BB), (:AA, :AA), (:BB, :BB), (:AA, :BB)])
+    @test wt.datetime == DateTime(2020, 5, 31, 1, 0, 0) .+ Millisecond.([250, 250, 250, 750])
+    @test wt.uvw == [-SVector(U0)u"m", zero(SVector(U0))u"m", zero(SVector(U0))u"m", -SVector(U1)u"m"]
+    @test wt.source == fill(:SRC2, 4) && wt.source_id == fill(1, 4) && wt.int_time == fill(0.5u"s", 4)
+    @test axiskeys(wt.visibility[1], :freq) == frequencies(j.freq_windows)
+    @test axiskeys(wt.visibility[1], :stokes) == axiskeys(wt.weight[1], :stokes) == [:RR, :LL, :RL, :LR]
+    # slot pairs: [:RR, :LL, :RL, :LR] are (1,1), (2,2), (1,2), (2,1); X and R are slot 1 at AA and BB
+    @test wt.visibility[1] == ComplexF32[1 2 3 4 0 0 0 0; 5im 6im 7im 8im 0 0 0 0; 0 0 0 0 1+im -1 2 2-2im; zeros(1, 8)]
+    @test wt.weight[1] == Float32[fill(0.5, 1, 4) zeros(1, 4); fill(0.75, 1, 4) zeros(1, 4)
+                                  zeros(1, 4) fill(0.375, 1, 4); zeros(1, 8)]
+    @test wt.visibility[2] == ComplexF32[zeros(2, 8); 9 9 9 9-im 0 0 0 0; zeros(1, 8)]
+    @test wt.weight[2] == [zeros(2, 8); ones(1, 4) zeros(1, 4); zeros(1, 8)]
+    @test wt.visibility[3] == ComplexF32[zeros(3, 8); 0 0 0 0 im 2im 3im 4im]
+    @test wt.weight[3] == [zeros(3, 8); zeros(1, 4) ones(1, 4)]
+    @test wt.visibility[4] == ComplexF32[zeros(3, 8); -1 -2 -3 -4 0 0 0 0]
+    @test wt.weight[4] == [zeros(3, 8); fill(0.5, 1, 4) zeros(1, 4)]
+    @test coherencymatrices(wt.visibility)[1][5] == ComplexF32[0 1+im; 0 0]
+
+    # integration centres: rounded to the millisecond, on the record's MJD, also past its midnight; rows differ by MJD
+    wtt = uvtable_wide(load_job([xr(ComplexF32[1, 2, 3, 4]; seconds=3600.2499999),
+                                 xr(ComplexF32[5, 6, 7, 8]; mjd=59001, seconds=3600.2499999),
+                                 xr(ComplexF32[9, 9, 9, 9]; seconds=86400 + 3600.75)]))
+    @test wtt.datetime ==
+          [DateTime(2020, 5, 31, 1, 0, 0, 250), DateTime(2020, 6, 1, 1, 0, 0, 250), DateTime(2020, 6, 1, 1, 0, 0, 750)]
+    @test [m[1, 1:4] for m in wtt.visibility] ==
+          [ComplexF32[1, 2, 3, 4], ComplexF32[5, 6, 7, 8], ComplexF32[9, 9, 9, 9]]
+    # weights summed exactly and rounded once: 3 + 3·2⁻²⁴ is 3 + 2⁻²² in Float32, each 1 + 2⁻²⁴ is 1
+    w3 = uvtable_wide(load_job(fill(xr(ComplexF32[1, 2, 3, 4]; weight=1 + 2.0^-24), 3)))
+    @test only(w3).weight[1, 1] === 3f0 + 2f0^-22
+    # rows of two sources
+    ws = uvtable_wide(load_job([xr(ComplexF32[1, 2, 3, 4]; source=0), xr(ComplexF32[5, 6, 7, 8]; seconds=3600.75)]))
+    @test ws.source == [:SRC1, :SRC2] && ws.source_id == [0, 1]
+
+    # DiFX 2.7: the TARGET FREQ entries, 1 and 2, in FREQ TABLE order; entry 2 averages 4 channels of 4 MHz
+    recs12 = [xr(ComplexF32[1, 2, 3, 4]; freq=2), xr(ComplexF32[5, 6, 7, 8]; freq=1)]
+    input27 = difx_input(target=[2, 1])
+    j27 = load_job(recs12; input=input27)
+    @test j27.out_freqs == [1, 2]
+    @test frequencies(j27.freq_windows) ≈
+          [230068, 230084, 230100, 230116, 229942, 229958, 229974, 229990]u"MHz" rtol=1e-15
+    @test j27.freq_windows[2].crpix == 0.625
+    @test only(uvtable_wide(j27)).visibility[1, :] == ComplexF32[5, 6, 7, 8, 1, 2, 3, 4]
+    # DiFX 2.6 takes the entry of datastream A's band: here BB records entry 2 where AA records entry 0
+    @test load_job(recs; input=difx_input(datastreams=(@set DATASTREAMS[2].recorded = [2, 1]))).out_freqs == [0, 1]
+    # a zoom band: AA zooms to entry 2, the A band of baseline frequency 0's first product
+    jz = load_job(recs12; input=difx_input(datastreams=(@set DATASTREAMS[1].zoom = [2]), bands=[(4, 0), (2, 2)]))
+    @test jz.out_freqs == [1, 2]
+    @test only(uvtable_wide(jz)).visibility[1, :] == ComplexF32[5, 6, 7, 8, 1, 2, 3, 4]
+
+    # all telescopes with the same receptors: the stokes axis takes their letters
+    wxy = only(uvtable_wide(load_job([rec(baseline=258, freq=0, pol="XY", weight=0.5, vis=ComplexF32[1, 2, 3, 4]),
+                                      rec(baseline=258, freq=1, pol="YX", weight=0.25, vis=ComplexF32[5, 6, 7, 8]),
+                                      rec(baseline=258, freq=0, pol="YY", weight=1.0, vis=ComplexF32[9, 9, 9, 9])];
+                                     input=difx_input(datastreams=(@set DATASTREAMS[2].pols = "XY")))))
+    @test axiskeys(wxy.visibility, :stokes) == [:XX, :YY, :XY, :YX]
+    @test wxy.visibility == ComplexF32[zeros(1, 8); 9 9 9 9 0 0 0 0; 1 2 3 4 0 0 0 0; 0 0 0 0 5 6 7 8]
+    @test wxy.weight ==
+          Float32[zeros(1, 8); ones(1, 4) zeros(1, 4); fill(0.5, 1, 4) zeros(1, 4); zeros(1, 4) fill(0.25, 1, 4)]
+
+    # the row-order warnings FITS files get: rows in the order of their first record
+    @test_logs (:warn, "visibility rows are not time-sorted") uvtable_wide(load_job(recs[[7, 1]]))
+    @test_logs (:warn, "some physical baselines appear in both orientations") uvtable_wide(load_job(
+        [recs[1], rec(baseline=513, freq=0, pol="RX", weight=0.5, vis=ComplexF32[1, 2, 3, 4])]))
+
+    # what the reader cannot represent, or files that do not fit the job: the full message once per kind
+    receptors(datastreams) = difx_job(recs; input=difx_input(; datastreams))
+    @testset for (path, msg) in [
+        # the job's files
+        replace(difx_job(recs), ".input" => ".calc") => "a DiFX job is loaded from its `.input` file",
+        difx_job(recs; calc=nothing) => r"opening file .*/job\.calc.*: No such file or directory",
+        difx_job(recs; difx_files=nothing) => r"readdir\(.*/job\.difx.*\): no such file or directory",
+        difx_job(recs; difx_files=String[]) => "job.difx: holds the DIFX files (none); only a single one, of phase " *
+                                               "centre 0 and pulsar bin 0 (`.s0000.b0000`), is supported",
+        difx_job(recs; difx_files=["DIFX_59000_003600.s0000.b0000", "DIFX_59000_003600.s0001.b0000"]) =>
+            "holds the DIFX files DIFX_59000_003600.s0000.b0000, DIFX_59000_003600.s0001.b0000;",
+        difx_job(recs; difx_files=["DIFX_59000_003600.s0000.b0001"]) =>
+            "holds the DIFX files DIFX_59000_003600.s0000.b0001;",
+        # the configuration
+        difx_job(recs; input=difx_input(nconfig=2)) =>
+            "job.input: 2 configurations; only a job with a single configuration is supported",
+        difx_job(recs; input=difx_input(pulsar=true)) =>
+            "job.input: configuration cfg1 has pulsar binning, which is not supported",
+        # the output bands
+        difx_job(recs; input=difx_input(freqs=(@set FREQS[2].sideband = 'L'))) =>
+            "job.input: output band FREQ TABLE entry 1 is lower sideband, which is not supported",
+        difx_job(recs; input=difx_input(freqs=(@set FREQS[2].nchan = 9))) =>
+            "job.input: output band FREQ TABLE entry 1 has NUM CHANNELS 9, not a multiple of CHANS TO AVG 2",
+        difx_job(recs; input=difx_input(freqs=(@set FREQS[2].nchan = 16))) =>
+            "job.input: output bands 0, 1 differ in record samples (4, 8) or bandwidth (64.0 MHz, 64.0 MHz)",
+        difx_job(recs; input=difx_input(freqs=(@set FREQS[2].bw = 32))) =>
+            "job.input: output bands 0, 1 differ in record samples (4, 4) or bandwidth (64.0 MHz, 32.0 MHz)",
+        # the telescopes; mounts without a counterpart in the package's enum, too
+        (difx_job(recs; calc=difx_calc(telescopes=(@set TELESCOPES[2].mount = m))) =>
+            Regex("/job\\.calc: telescope BB has mount $m, not one of AZEL, EQUA, SPACE, XYEW, NASR, NASL\$")
+         for m in ("ALTZ", "XYNS", "OTHER"))...,
+        difx_job(recs; calc=difx_calc(telescopes=(@set TELESCOPES[2].name = "CC"))) =>
+            ["job.calc: telescope names [\"AA\", \"CC\"] differ from those of the TELESCOPE TABLE of ",
+             "/job.input, [\"AA\", \"BB\"]"],
+        receptors(@set DATASTREAMS[2].pols = "RLX") => "job.input: the datastream bands of telescope BB have " *
+                                                       "polarizations L, R, X, not one receptor pair R, L or X, Y",
+        receptors(@set DATASTREAMS[2].pols = "RR") => "job.input: the datastream bands of telescope BB have " *
+                                                      "polarizations R,",
+        receptors(@set DATASTREAMS[2].pols = "HH") => "job.input: the datastream bands of telescope BB have " *
+                                                      "polarizations H,",
+        receptors(DATASTREAMS[[2, 2]]) => "job.input: the datastream bands of telescope AA have polarizations (none),",
+    ]
+        @test_throws msg VLBIFiles.load(VLBIFiles.DifxJob, path)
+    end
+    @testset for (records, msg) in [
+        [recs[1], rec(baseline=258, freq=0, pol="YL", weight=0.5, uvw=U1, vis=ComplexF32[1, 2, 3, 4])] =>
+            "DIFX_59000_003600.s0000.b0000: records [1, 2] of one integration and baseline differ in uvw or source " *
+            "index",
+        [recs[1], rec(baseline=258, freq=0, pol="YL", weight=0.5, source=0, vis=ComplexF32[1, 2, 3, 4])] =>
+            "DIFX_59000_003600.s0000.b0000: records [1, 2] of one integration and baseline differ",
+        [recs[1], rec(baseline=258, freq=0, pol="YL", weight=0.5, source=2, vis=ComplexF32[1, 2, 3, 4])] =>
+            "DIFX_59000_003600.s0000.b0000: a source index is outside the 0-based range of the 2 sources of the .calc",
+        [recs[1], rec(baseline=258, freq=2, pol="YL", weight=0.5, vis=ComplexF32[1, 2, 3, 4])] =>
+            "DIFX_59000_003600.s0000.b0000: record 2 has freq index 2, not an output band of the configuration (0, 1)",
+        [recs[1], rec(baseline=258, freq=0, pol="RL", weight=0.5, vis=ComplexF32[1, 2, 3, 4])] =>
+            "DIFX_59000_003600.s0000.b0000: record 2 has polarization R, not a receptor of telescope AA, which has " *
+            "X, Y",
+        [recs[1], auto(baseline=514, freq=0, pol="RX", weight=0.5, vis=ComplexF32[1, 2, 3, 4])] =>
+            "DIFX_59000_003600.s0000.b0000: record 2 has polarization X, not a receptor of telescope BB",
+    ]
+        @test_throws msg uvtable_wide(load_job(records))
+    end
+    @test_throws "record 1 has freq index 0, not an output band of the configuration (1, 2)" uvtable_wide(
+        load_job(recs; input=input27))
 end
 
 @testitem "_" begin

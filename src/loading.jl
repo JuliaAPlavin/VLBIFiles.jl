@@ -41,10 +41,12 @@ function guess_type(src)
     line = first(eachline(src))
     if isvalid(line) && startswith(line, "* This file processed by ")
         Alist
+    elseif line == _DIFX_JOB_FIRST_LINE
+        DifxJob
     elseif is_difmap_model(src)
         MultiComponentModel
     else
-        error("Cannot guess data type of $src: not FITS, not an alist, and not a difmap model")
+        error("Cannot guess data type of $src: not FITS, not an alist, not a DiFX .input, and not a difmap model")
     end
 end
 
