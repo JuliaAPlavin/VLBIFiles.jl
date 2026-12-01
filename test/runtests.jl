@@ -241,7 +241,9 @@ end
     @test axiskeys(img, 1) ≈ (255.0:-1.0:-256.0)u"mas"  rtol=1e-5
 
     mod = VLBIFiles.load(MultiComponentModel, testdata("pkg-data/J0743-5619_S_2011_08_13_dew_map.fits"))
-    @test length(components(mod)) == 25  # reads last AIPS CC table (highest EXTVER)
+    # the first table (EXTVER 1) restores the image; its flux is the header FLUX_INT
+    @test length(components(mod)) == 507
+    @test sum(flux, components(mod)) ≈ 0.468283u"Jy"  rtol=1e-6
 end
 
 @testitem "img beam from AIPS CG table" tags=[:external_data] setup=[TestData] begin

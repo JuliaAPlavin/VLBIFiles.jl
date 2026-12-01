@@ -4,8 +4,9 @@
 
 The two on-disk forms of a component model, as explicit format arguments for
 `load(MultiComponentModel, src, format)`: a difmap text model (`.mod`, `.IMOD`) and the `AIPS CC`
-table of a FITS map. A caller that knows the format states it; the two-argument `load` sniffs the
-file content (`is_fits`) and dispatches to one of these.
+table of a FITS map (its first version, lowest `EXTVER`, when there are several). A caller that
+knows the format states it; the two-argument `load` sniffs the file content (`is_fits`) and
+dispatches to one of these.
 """
 struct DifmapModel end
 struct CleanComponents end
@@ -59,21 +60,12 @@ function load(::Type{MultiComponentModel}, src, ::DifmapModel)
     end
 end
 
-# The newest version (EXTVER) of table `extname`; the last one on a tie.
-function _last_hdu(f::FITS, extname)
-    best_hdu = nothing
-    best_ver = -1
-    for hdu in hdus_named(f, extname)
-        ver = get(read_header(hdu), "EXTVER", 0)
-        ver >= best_ver && (best_hdu = hdu; best_ver = ver)
-    end
-    best_hdu
-end
-
 function load(::Type{MultiComponentModel}, src, ::CleanComponents)
     mod = FITS(src) do f
-        hdu = @something _last_hdu(f, "AIPS CC") error("no AIPS CC table in $src")
-        @p hdu |>
+        hdus = hdus_named(f, "AIPS CC")
+        isempty(hdus) && error("no AIPS CC table in $src")
+        # the first version is written with the map; later AIPS tasks add others that need not reproduce it
+        @p argmin(h -> get(read_header(h), "EXTVER", 1), hdus) |>
             columntable |>
             rowtable |>
             map() do c
